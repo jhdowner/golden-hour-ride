@@ -573,7 +573,7 @@ let real = null;
 if (COURSE !== 'valley') {
   $('loadmsg').textContent = 'Building ' + REAL_COURSES[COURSE] + '…';
   const addScript = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('missing ' + src)); document.head.append(s); });
-  const DATA = 3;          // bump when the course files change, so browsers don't reuse an old copy
+  const DATA = 4;          // bump when the course files change, so browsers don't reuse an old copy
   await addScript(`assets/${COURSE}.js?v=${DATA}`);
   await addScript(`assets/${COURSE}_osm.js?v=${DATA}`).catch(() => {});          // buildings, woods and hedges are optional
   real = window.RIDE_COURSES[COURSE];
@@ -584,10 +584,35 @@ if (COURSE !== 'valley') {
     if (ix < 0 || iz < 0 || ix > g || iz > g) return false;
     const i = iz * (g + 1) + ix; return ((wb[i >> 3] >> (i & 7)) & 1) === 1;
   };
+  // Land cover from build_scenery.py (ESA WorldCover), one class per terrain point, four bits each:
+  // 1 trees, 2 shrubs, 3 grass, 4 crops, 5 built-up, 6 bare, 7 snow, 8 water, 9 wetland, 10 mangrove, 11 moss
+  const unpack4 = (b64, n) => { const b = Uint8Array.from(atob(b64), c => c.charCodeAt(0)), o = new Uint8Array(n); for (let i = 0; i < n; i++) o[i] = (b[i >> 1] >> ((i & 1) * 4)) & 15; return o; };
+  if (real.osm.cover) {
+    const g = real.cells, cv = unpack4(real.osm.cover, (g + 1) * (g + 1));
+    real.cover = (x, z) => {
+      const ix = Math.round((x + real.size / 2) / (real.size / g)), iz = Math.round((z + real.size / 2) / (real.size / g));
+      return ix < 0 || iz < 0 || ix > g || iz > g ? 0 : cv[iz * (g + 1) + ix];
+    };
+  }
+  if (real.osm.far) {             // the country beyond the course square
+    const f = real.osm.far, fr = Uint8Array.from(atob(f.dem), c => c.charCodeAt(0)), fq = new Uint16Array(fr.buffer);
+    f.h = Float32Array.from(fq, v => f.demMin + v / 65535 * (f.demMax - f.demMin));
+    f.cv = unpack4(f.cover, (f.cells + 1) * (f.cells + 1));
+  }
+  if (real.osm.bpack) {           // building footprints, packed: x, z (int16, half metres), w, d (half metres), angle (7 bits) + pitched roof, height (half metres)
+    const b = Uint8Array.from(atob(real.osm.bpack), c => c.charCodeAt(0)), dv = new DataView(b.buffer);
+    for (let o = 0; o + 8 <= b.length; o += 8) {
+      const a = dv.getUint8(o + 6);
+      real.osm.buildings.push([dv.getInt16(o, true) / 2, dv.getInt16(o + 2, true) / 2, dv.getUint8(o + 4) / 2, dv.getUint8(o + 5) / 2, (a & 127) / 127 * Math.PI, dv.getUint8(o + 7) / 2, a >> 7]);
+    }
+  }
   const raw = Uint8Array.from(atob(real.dem), c => c.charCodeAt(0)), q = new Uint16Array(raw.buffer);
   real.h = Float32Array.from(q, v => real.demMin + v / 65535 * (real.demMax - real.demMin));     // surveyed ground heights, metres
   $('credit').textContent = real.credit + ' ' + real.osm.credit;
 }
+// With the far country loaded, see it: thinner haze and a far clipping plane past its edge.
+const FARLAND = !!(real && real.osm.far), FOGK = FARLAND ? 0.22 : 1;
+if (FARLAND) { camera.far = real.osm.far.size * 0.75; camera.updateProjectionMatrix(); }
 // Place is where you ride, season is what the land looks like, weather is the sky on top. Place and season are built
 // when the page loads, so choosing either reloads; weather changes at once. Christmas is a course of its own: the Alps at Christmas.
 {
@@ -893,7 +918,7 @@ if (SEASON) { const ft = new Float32Array(TW * TW * 3); for (let k = 0; k < TW *
 tGeo.computeVertexNormals();
 {
   const nrm = tGeo.attributes.normal.array, col = new THREE.Color();
-  const _gorse = new THREE.Color(1.5, 1.25, 0.3), _heath = new THREE.Color(1.0, 0.72, 0.9);
+  const _gorse = new THREE.Color(1.5, 1.25, 0.3), _heath = new THREE.Color(1.0, 0.72, 0.9); const _cvTree = new THREE.Color();
   const gA = ALPINE ? new THREE.Color(0.95, 0.9, 0.58) : new THREE.Color(0.8, 0.95, 0.7), gB = ALPINE ? new THREE.Color(1.32, 1.02, 0.6) : new THREE.Color(1.3, 1.15, 0.75), white = new THREE.Color(1, 1, 1), tMix = new Float32Array(TW * TW * 2);
   for (let k = 0; k < TW * TW; k++) {
     const x = tPos[k * 3], h = tPos[k * 3 + 1], z = tPos[k * 3 + 2], ny = nrm[k * 3 + 1];
@@ -907,6 +932,16 @@ tGeo.computeVertexNormals();
     col.copy(gA).lerp(gB, smooth(0.3, 0.7, fbm(x / 45, z / 45, 3)));
     if (COAST) { col.lerp(_gorse, smooth(0.6, 0.72, fbm(x / 16 + 3, z / 16 + 8, 3)) * 0.75).lerp(_heath, smooth(0.58, 0.7, fbm(x / 38 + 21, z / 38 + 4, 3)) * 0.6); }   // gorse in yellow drifts, heather in dusty purple
     col.lerp(white, rk);   // tint the grass, leave rock alone
+    if (real && real.cover) {                              // what the land is today (ESA WorldCover): forest floor, pasture, the city's paving
+      const c = real.cover(x, z), v = 0.85 + 0.3 * fbm(x / 23 + 7, z / 23 + 3, 3);
+      if (c === 5 || c === 6) { rk = Math.max(rk, c === 5 ? 0.85 : 0.7); col.setRGB(c === 5 ? 0.92 * v : 1.0 * v, c === 5 ? 0.8 * v : 0.88 * v, c === 5 ? 0.74 * v : 0.74 * v); }
+      else if (c === 1) col.multiply(_cvTree.setRGB(0.5 * v, 0.64 * v, 0.42 * v));
+      else if (c === 2) col.multiply(_cvTree.setRGB(0.78 * v, 0.8 * v, 0.55 * v));
+      else if (c === 3) col.multiply(_cvTree.setRGB(1.06, 1.0, 0.78));
+      else if (c === 4) col.multiply(_cvTree.setRGB(1.18, 1.02, 0.66));
+      else if (c === 8) { rk = 0; col.setRGB(0.22, 0.32, 0.36); }
+      else if (c === 9) col.multiply(_cvTree.setRGB(0.72, 0.82, 0.62));
+    }
     if (XMAS) { const d = 0.9 + 0.2 * fbm(x / 30, z / 30, 3); col.setRGB(d, d, d * 1.04); }          // drifts: faint light and shade across the snow
     tCol.set([col.r, col.g, col.b], k * 3); tMix.set([rk, sn], k * 2);
   }
@@ -1011,6 +1046,48 @@ seasTint(terrainMat); litterize(terrainMat, 'terrain'); snowify(terrainMat, 'gro
 const terrain = new THREE.Mesh(tGeo, terrainMat);
 terrain.receiveShadow = true; terrain.castShadow = true;
 scene.add(terrain); if (PORT || PASS) terrain.visible = false;       // the port has its own ground
+if (FARLAND) {          // the far country: real heights and land cover out to the horizon, drawn coarse, with the course square cut out of it
+  const f = real.osm.far, g = f.cells, w = g + 1, c = f.size / g, half = TS / 2 + 0.01, ER = 6371000;
+  const pos = new Float32Array(w * w * 3), col = new Float32Array(w * w * 3), kind = new Float32Array(w * w * 2), cl = new THREE.Color();
+  //            none        trees              shrubs            grass             crops             built-up          bare              snow           water              wetland           mangrove          moss
+  const BASE = [[.5,.55,.35], [.16,.24,.11], [.33,.36,.2], [.42,.48,.24], [.55,.52,.3], [.5,.42,.38], [.55,.5,.42], [.9,.92,.95], [.12,.17,.2], [.3,.38,.25], [.15,.25,.12], [.45,.45,.35]];
+  for (let iz = 0; iz < w; iz++) for (let ix = 0; ix < w; ix++) {
+    const k = iz * w + ix, x = -f.size / 2 + ix * c, z = -f.size / 2 + iz * c, r2 = x * x + z * z;
+    const onEdge = Math.abs(x) <= half && Math.abs(z) <= half;
+    const h = onEdge ? meshH(x, z) : f.h[k] - Math.max(0, r2 - TS * TS / 4) / (2 * ER);         // meet the course's own ground exactly at its edge; past it, the earth curves away
+    pos.set([x, h, z], k * 3);
+    const kc = f.cv[k], b = BASE[kc] || BASE[0], v = 0.88 + 0.24 * fbm(x / 900 + 3, z / 900 + 8, 3);
+    cl.setRGB(b[0] * v, b[1] * v, b[2] * v); col.set([cl.r, cl.g, cl.b], k * 3);
+    kind.set([kc === 5 ? 1 : 0, kc === 1 ? 1 : 0], k * 2);
+  }
+  const idx = [];
+  for (let iz = 0; iz < g; iz++) for (let ix = 0; ix < g; ix++) {
+    const cx = -f.size / 2 + (ix + 0.5) * c, cz = -f.size / 2 + (iz + 0.5) * c;
+    if (Math.abs(cx) < half && Math.abs(cz) < half) continue;                                    // the course square has ground of its own
+    const a = iz * w + ix, b = a + w;
+    idx.push(a, b, a + 1, b, b + 1, a + 1);
+  }
+  const fg = new THREE.BufferGeometry();
+  fg.setAttribute('position', new THREE.BufferAttribute(pos, 3)); fg.setAttribute('color', new THREE.BufferAttribute(col, 3)); fg.setAttribute('aKind', new THREE.BufferAttribute(kind, 2));
+  fg.setIndex(idx); fg.computeVertexNormals();
+  const fm = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
+  fm.onBeforeCompile = s => {          // from up on the hill a city is blocks and streets, red brick and grey concrete; a forest is a mottled canopy
+    s.vertexShader = 'attribute vec2 aKind; varying vec2 vKind; varying vec3 vFp;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vKind = aKind; vFp = position;');
+    s.fragmentShader = `varying vec2 vKind; varying vec3 vFp;
+      float fhs(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float fns(vec2 p){ vec2 i = floor(p), u = fract(p); u = u * u * (3. - 2. * u); return mix(mix(fhs(i), fhs(i + vec2(1, 0)), u.x), mix(fhs(i + vec2(0, 1)), fhs(i + vec2(1, 1)), u.x), u.y); }
+      ` + s.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+      { vec2 q = vFp.xz / 46. + vec2(fns(vFp.xz / 700.), fns(vFp.zx / 700. + 5.)) * 0.6, cell = floor(q), fq = fract(q);
+        float hs = fhs(cell), fw = fwidth(q.x) + fwidth(q.y), near = 1. - smoothstep(0.25, 0.9, fw);
+        float street = smoothstep(0.04, 0.12, min(min(fq.x, 1. - fq.x), min(fq.y, 1. - fq.y)));
+        vec3 blk = mix(vec3(0.5, 0.25, 0.18), vec3(0.6, 0.6, 0.58), step(0.62, hs)) * (0.75 + 0.5 * fhs(cell + 3.1));
+        vec3 city = mix(vec3(0.42, 0.33, 0.3), mix(vec3(0.3, 0.29, 0.29), blk, street), near);
+        diffuseColor.rgb = mix(diffuseColor.rgb, city * (0.85 + 0.3 * fns(vFp.xz / 260.)), smoothstep(0.3, 0.7, vKind.x));
+        diffuseColor.rgb *= mix(1., 0.7 + 0.55 * fns(vFp.xz / 18.) * (1. - smoothstep(0.2, 0.8, fwidth(vFp.x) / 18.)) + 0.2 * fns(vFp.xz / 140.), vKind.y); }`);
+  };
+  const farLand = new THREE.Mesh(fg, fm); farLand.receiveShadow = true; farLand.frustumCulled = false; scene.add(farLand);
+  st0.farCells = idx.length / 6;
+}
 if (real && !LECK && real.demMin < 3) {         // a course by the sea: open water where the land runs out
   const water = new THREE.Mesh(new THREE.PlaneGeometry(TS * 3, TS * 3).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x1f3442, roughness: 0.12, metalness: 0.4 }));
   water.position.y = 0.6; scene.add(water);
@@ -1877,6 +1954,9 @@ if (!PORT && !COAST && !PASS) {
     }
   }
   let treeMap = boughMap;
+  const ANDEAN = !!(real && real.osm.flora === 'andean');      // the hills above Bogotá: pine and eucalyptus plantations among native woodland
+  const pineGeo = ANDEAN ? new THREE.BufferGeometry() : null;
+  if (ANDEAN) { pineGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); pineGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); pineGeo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3)); pineGeo.setIndex(idx.slice()); }
   if (real) {      // English broadleaf: a rounded crown made of leaf cards, in place of the pine boughs
     pos.length = uv.length = nrm.length = idx.length = 0;
     const [lc, lg] = canvas2d(256, 256);
@@ -1938,13 +2018,18 @@ if (!PORT && !COAST && !PASS) {
     spots.push([x, y, z]);
   }
   snowify(folMat, 'tree');
+  // Andean mix: each patch of hillside is mostly one kind, as plantations are: pine, eucalyptus, or native woodland
+  const kindAt = (x, z) => { const v = fbm(x / 160 + 41, z / 160 + 7, 3) + ((Math.sin(x * 12.9898 + z * 78.233) * 43758.5453 % 1 + 1) % 1 - 0.5) * 0.18; return v < 0.43 ? 'pine' : v < 0.56 ? 'native' : 'euc'; };
+  const pines = [];
+  if (ANDEAN) for (let i = spots.length - 1; i >= 0; i--) if (kindAt(spots[i][0], spots[i][2]) === 'pine') pines.push(spots.splice(i, 1)[0]);
   const fol = new THREE.InstancedMesh(folGeo, folMat, spots.length);
-  const trunk = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x33251a, roughness: 1 }), spots.length);
+  const trunk = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: ANDEAN ? 0xffffff : 0x33251a, roughness: 1 }), spots.length);
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new V3(0, 1, 0), sc = new V3(), ps = new V3(), col = new THREE.Color();
   spots.forEach(([x, y, z], i) => {
-    const s = 0.9 + rnd() * 0.9;
-    ps.set(x, y - 0.3, z); q.setFromAxisAngle(up, rnd() * 6.283); sc.set(s * (0.85 + rnd() * 0.3), s, s * (0.85 + rnd() * 0.3));
+    const euc = ANDEAN && kindAt(x, z) === 'euc', s = euc ? 1.0 + rnd() * 0.5 : 0.9 + rnd() * 0.9, sy = euc ? 1.55 + rnd() * 0.4 : 1;
+    ps.set(x, y - 0.3, z); q.setFromAxisAngle(up, rnd() * 6.283); sc.set(s * (0.85 + rnd() * 0.3) * (euc ? 0.8 : 1), s * sy, s * (0.85 + rnd() * 0.3) * (euc ? 0.8 : 1));
     m4.compose(ps, q, sc); fol.setMatrixAt(i, m4); trunk.setMatrixAt(i, m4);
+    if (ANDEAN) trunk.setColorAt(i, euc ? col.setRGB(0.3, 0.27, 0.23) : col.setRGB(0.2, 0.145, 0.1));      // eucalyptus: pale, peeling bark
     if (XMAS && xl.p.length < 110000 * 3) {            // fairy lights wound round the trees beside the road
       const nr = nearRoad(x, z);
       if (nr && nr.d < 70 && (nr.d < 45 || rnd() < 0.6)) {
@@ -1956,9 +2041,23 @@ if (!PORT && !COAST && !PASS) {
         }
       }
     }
-    fol.setColorAt(i, col.setRGB(0.7 + rnd() * 0.3, 0.75 + rnd() * 0.25, 0.6 + rnd() * 0.3));
+    if (!ANDEAN) fol.setColorAt(i, col.setRGB(0.7 + rnd() * 0.3, 0.75 + rnd() * 0.25, 0.6 + rnd() * 0.3));
+    else if (kindAt(x, z) === 'euc') fol.setColorAt(i, col.setRGB(0.62 + rnd() * 0.12, 0.7 + rnd() * 0.1, 0.62 + rnd() * 0.12));      // eucalyptus: dusty blue-green
+    else fol.setColorAt(i, col.setRGB(0.42 + rnd() * 0.2, 0.55 + rnd() * 0.2, 0.32 + rnd() * 0.15));                                   // native woodland: dark, glossy
   });
   for (const m of [fol, trunk]) { m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; scene.add(m); }
+  if (pines.length) {            // pine plantations: tall, dark, in close stands
+    const pMat = new THREE.MeshStandardMaterial({ map: boughMap, alphaTest: 0.4, side: THREE.DoubleSide, roughness: 0.9 });
+    pMat.onBeforeCompile = folMat.onBeforeCompile;
+    const pf = new THREE.InstancedMesh(pineGeo, pMat, pines.length), pt = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.06, 0.3, 10.8, 6).translate(0, 5.4, 0), new THREE.MeshStandardMaterial({ color: 0x2e2117, roughness: 1 }), pines.length);
+    pines.forEach(([x, y, z], i) => {
+      const s = 1.1 + rnd() * 0.7;
+      m4.compose(ps.set(x, y - 0.3, z), q.setFromAxisAngle(up, rnd() * 6.283), sc.set(s * 0.9, s, s * 0.9)); pf.setMatrixAt(i, m4); pt.setMatrixAt(i, m4);
+      pf.setColorAt(i, col.setRGB(0.62 + rnd() * 0.2, 0.7 + rnd() * 0.2, 0.62 + rnd() * 0.2));
+    });
+    for (const m of [pf, pt]) { m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; scene.add(m); }
+  }
+  st0.trees = spots.length + pines.length; st0.pines = pines.length;
 }
 
 /* ---------- the seasons: broadleaf trees that blossom, leaf, turn and go bare; a post-and-rail fence; leaves on the wind ---------- */
@@ -2419,9 +2518,10 @@ if (real && real.osm.buildings.length) {
   const roofMat = new THREE.MeshStandardMaterial({ roughness: 0.8 });
   const walls = new THREE.InstancedMesh(box, wallMat, B.length), pitched = new THREE.InstancedMesh(hip, roofMat, B.length), flat = new THREE.InstancedMesh(box, roofMat, B.length);
   let np = 0, nf = 0, nw = 0;
-  const SHOW_TOWN = false;     // 19th-century Leckhampton: a village among fields, so the modern town is left out
-  const KEEP_OUT = 150;        // simple house shapes only hold up at a distance, so none are drawn near the road
-  const farFromRoad = (x, z) => { for (let k = 0; k < N; k += 8) { const ex = P[k].x - x, ez = P[k].z - z; if (ex * ex + ez * ez < KEEP_OUT * KEEP_OUT) return false; } return true; };
+  const SHOW_TOWN = !!real.osm.town;     // 19th-century Leckhampton: a village among fields, so the modern town is left out. Courses dressed by build_scenery.py show today's town.
+  const KEEP_OUT = SHOW_TOWN ? 0 : 150;   // simple house shapes only hold up at a distance; the town's own footprints already keep off the road
+  const BRICK = real.osm.town === 'brick';  // Bogotá: red brick, some walls painted, flat concrete roofs on the blocks and clay tiles on the houses
+  const farFromRoad = (x, z) => { if (!KEEP_OUT) return true; for (let k = 0; k < N; k += 8) { const ex = P[k].x - x, ez = P[k].z - z; if (ex * ex + ez * ez < KEEP_OUT * KEEP_OUT) return false; } return true; };
   B.forEach(([x, z, w, d, ang, h, roof]) => {
     if (!SHOW_TOWN || !farFromRoad(x, z)) return;
     const i = nw++;
@@ -2430,8 +2530,9 @@ if (real && real.osm.buildings.length) {
     for (const [u, v] of [[0, 0], [w / 2, d / 2], [w / 2, -d / 2], [-w / 2, d / 2], [-w / 2, -d / 2]]) { const y = meshH(x + u * c - v * sn, z + u * sn + v * c); lo = Math.min(lo, y); hi = Math.max(hi, y); }
     q.setFromAxisAngle(up, -ang);
     walls.setMatrixAt(i, m4.compose(ps.set(x, lo - 0.4, z), q, sc.set(w, h + hi - lo + 0.4, d)));
-    walls.setColorAt(i, col.setHSL(0.1, 0.2, 0.56 + rnd() * 0.08));                // one muted stone, so the town reads as a single mass
-    const slate = col.setHSL(0.6, 0.06, 0.2 + rnd() * 0.06);
+    if (BRICK) walls.setColorAt(i, rnd() < 0.22 ? col.setHSL(0.1, 0.18, 0.62 + rnd() * 0.14) : col.setHSL(0.025 + rnd() * 0.02, 0.42 + rnd() * 0.12, 0.34 + rnd() * 0.08));
+    else walls.setColorAt(i, col.setHSL(0.1, 0.2, 0.56 + rnd() * 0.08));                // one muted stone, so the town reads as a single mass
+    const slate = BRICK ? (roof ? col.setHSL(0.035, 0.5, 0.3 + rnd() * 0.06) : col.setHSL(0.1, 0.04, 0.38 + rnd() * 0.1)) : col.setHSL(0.6, 0.06, 0.2 + rnd() * 0.06);
     if (roof) { pitched.setMatrixAt(np, m4.compose(ps.set(x, hi + h, z), q, sc.set(w + 0.8, Math.min(3.4, d * 0.34), d + 0.8))); pitched.setColorAt(np++, slate); }
     else { flat.setMatrixAt(nf, m4.compose(ps.set(x, hi + h, z), q, sc.set(w + 0.3, 0.3, d + 0.3))); flat.setColorAt(nf++, slate); }
   });
@@ -2602,6 +2703,7 @@ const dome = new THREE.Mesh(new THREE.SphereGeometry(8000, 32, 16), new THREE.Sh
     }`
 }));
 dome.renderOrder = 1; dome.frustumCulled = false; scene.add(dome);
+if (FARLAND) dome.scale.setScalar(camera.far * 0.9 / 8000);      // the sky dome stands beyond the far country, not in front of it
 
 // Rain: short streaks in a box that travels with the rider; they slant against your speed.
 const rainU = { uTime, uRain: { value: 0 }, uFine: { value: 0 }, uVel: { value: new V3() }, uCol: { value: new V3(0.9, 0.95, 1).multiplyScalar(hazeLum) } };
@@ -2700,7 +2802,7 @@ function stepWeather(dt) {
   }
   sun.intensity = wx.sun; sun.color.setRGB(wx.sunCol[0], wx.sunCol[1], wx.sunCol[2], THREE.SRGBColorSpace);
   hemi.intensity = wx.hemi;
-  scene.fog.density = wx.fog; scene.fog.color.fromArray(wx.fogCol);
+  scene.fog.density = wx.fog * FOGK; scene.fog.color.fromArray(wx.fogCol);
   const u = dome.material.uniforms; u.uA.value = wx.dome; u.uH.value.fromArray(wx.domeH); u.uZ.value.fromArray(wx.domeZ); u.uPaint.value = wx.paint;
   dome.position.copy(camera.position);
   uCloud.value = wx.cloud; uMote.value = wx.mote; uLid.value = wx.dome; uSunAmt.value = Math.min(1, wx.sun / 10);

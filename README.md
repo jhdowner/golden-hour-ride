@@ -39,6 +39,16 @@ python3 tools/build_course.py ride.gpx repeats --name "Repeats" --loop-tail --la
 
 Add the id to `REAL_COURSES` near the top of the script in `index.html`, and open `?course=<id>`. On these courses descents fast-forward (the ride's distance and file still count only what you rode); `?ff=0` turns that off. A loop that leaves and comes home along the same road has that shared stretch cut off, so the course doesn't start at your door.
 
+### Dress it as the place looks today
+
+`tools/build_scenery.py` then rewrites `assets/<id>_osm.js` with the land as it is now, all from open data: the land cover of every terrain point (ESA WorldCover: forest, shrubs, grass, crops, built-up, water), so the ground is coloured by it and trees grow only where there is forest; the country beyond the course square, 48 km across, from Copernicus GLO-30 heights and the same land cover, so a city, a plain or a far range is where it really is; and building footprints from Overture Maps. Few buildings outside big cities have a mapped height, so the rest are given one from their footprint and how built-up the neighbourhood is. It also needs `pyarrow` and `shapely`.
+
+```bash
+python3 tools/build_scenery.py patios --flora andean --town brick   # pine, eucalyptus and native woods; red-brick Bogotá
+```
+
+`--flora andean` mixes pine and eucalyptus plantations with native woodland (the default is English broadleaf); `--town brick` builds red-brick walls with flat concrete and clay-tile roofs (`stone` for a muted stone town). `--no-buildings` leaves the buildings out.
+
 ## Run it locally
 
 ```bash
@@ -51,7 +61,7 @@ Then open http://localhost:8791/.
 
 - `index.html` – the whole ride.
 - `assets/` – textures, course data, and the sounds in `assets/sound/`. `textures.js` is an embedded copy of the textures, used only when the page is opened straight from disk.
-- `tools/` – scripts that build the Leckhampton course data.
+- `tools/` – scripts that build the course data: `build_course.py` and `build_scenery.py` for courses from your own GPX, and the Leckhampton scripts.
 - `remote/` – the phone gear shifter: the phone page, the laptop script and a small relay on Spacefast's Zero runtime. See `remote/README.md`.
 - `deploy.sh` – builds the published site from the ride plus `remote/`, and publishes it to Spacefast.
 
@@ -59,6 +69,7 @@ Then open http://localhost:8791/.
 
 - Textures: Poly Haven (CC0).
 - Courses built with `tools/build_course.py`: Copernicus DEM GLO-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018, provided under COPERNICUS by the European Union and ESA; ESA WorldCover 2021 (CC BY 4.0).
+- Scenery from `tools/build_scenery.py` (Patios): land cover ESA WorldCover 2021 (CC BY 4.0); far country Copernicus DEM GLO-30 (as above); buildings from the Overture Maps Foundation buildings theme (ODbL), which includes © OpenStreetMap contributors and other open building footprint datasets; see docs.overturemaps.org for its attribution.
 - Terrain: Environment Agency LiDAR Composite DTM, Open Government Licence v3.0.
 - Roads, woodland and field boundaries: © OpenStreetMap contributors, ODbL.
 - 3D engine: Three.js (MIT), loaded from jsDelivr.
@@ -67,4 +78,4 @@ Then open http://localhost:8791/.
 
 The code is released under the MIT licence: see `LICENSE`. Use it, change it, build your own ride.
 
-The MIT licence covers the code only. The course data in `assets/leckhampton.js` and `assets/leckhampton_osm.js` is derived from the sources credited above and stays under their terms: the Open Government Licence v3.0 for the terrain and the ODbL for the OpenStreetMap data. If you share or adapt that data, keep those credits.
+The MIT licence covers the code only. The course data in `assets/leckhampton.js` and `assets/leckhampton_osm.js` is derived from the sources credited above and stays under their terms: the Open Government Licence v3.0 for the terrain and the ODbL for the OpenStreetMap data. The buildings in `assets/patios_osm.js` come from Overture Maps and stay under the ODbL; its land cover is CC BY 4.0 (ESA WorldCover). If you share or adapt that data, keep those credits.
