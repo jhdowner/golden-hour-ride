@@ -47,7 +47,7 @@ Add the id to `REAL_COURSES` near the top of the script in `index.html`, and ope
 python3 tools/build_scenery.py patios --flora andean --town brick   # pine, eucalyptus and native woods; red-brick Bogotá
 ```
 
-`--flora andean` mixes pine and eucalyptus plantations with native woodland (the default is English broadleaf); `--town brick` builds red-brick walls with flat concrete and clay-tile roofs (`stone` for a muted stone town). `--no-buildings` leaves the buildings out.
+In town it also lays out the streets from Overture Maps road segments: the carriageways and cross-streets with their lanes painted (three a side on a divided main road), pavements, and traffic lights where a main street crosses. Where the track runs down a bike path in the median, the ride follows the path. `--drive right` keeps the rider to the right of the road (the default; `left` for the UK). `--flora andean` mixes pine and eucalyptus plantations with native woodland (the default is English broadleaf); `--town brick` builds red-brick walls with flat concrete and clay-tile roofs (`stone` for a muted stone town). `--no-buildings` leaves the buildings out.
 
 ## Run it locally
 
