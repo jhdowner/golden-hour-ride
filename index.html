@@ -260,6 +260,7 @@
     <div class="row" id="pwrkeys" hidden title="How hard you are pedalling, while no trainer is connected. Also the ↑ and ↓ keys."><span class="k">Power</span><span class="stepper"><button id="pwless" aria-label="Less power">−</button><output id="pwrval2">220 W</output><button id="pwmore" aria-label="More power">+</button></span></div>
     <div class="row" id="pwrrow" hidden title="Your power when no trainer is connected."><span class="k">Power</span><span class="slide"><input id="pwr" type="range" min="0" max="600" step="5" value="220" aria-label="Power in watts"><output id="pwrval">220 W</output></span></div>
     <div class="stack"><span class="k">Weather</span><div class="seg" id="wx"><button data-w="snow">Snow</button><button data-w="golden" class="on">Golden</button><button data-w="overcast">Overcast</button><button data-w="rain">Rain</button><button data-w="mist">Mist</button></div></div>
+    <div class="stack"><span class="k">View</span><div class="seg" id="view" title="Where the camera rides: your own eyes, behind you, or overhead. Press V to switch"><button data-v="pov" class="on">Rider</button><button data-v="chase">Chase</button><button data-v="top">Overhead</button></div></div>
     <div class="stack"><span class="k">Begin in</span><div class="seg" id="season" hidden title="Where in the year the ride begins. Each lap moves on one season. Changing it reloads the ride."></div></div>
     <button class="row" id="connrow" hidden><span class="k">Connect your bike</span><span class="right"><span class="v">For gears and hills</span><span class="chev"></span></span></button>
     <div class="row" id="voicerow" title="Say: rain, mist, overcast, sunny, skip, back, stop, carry on, hide or show. For a smart trainer: gear up, gear down, a gear number such as “four”, easier, harder, flat, full"><span class="k">Voice control</span><span class="right"><span class="v" id="voicev"></span><button class="switch" id="voicesw" role="switch" aria-checked="false" aria-label="Voice control"></button></span></div>
@@ -327,6 +328,7 @@
     <dt>Music</dt><dd>“music on”, “music off”</dd>
     <dt>Finish</dt><dd>“stop”, “carry on”</dd>
     <dt>Screen</dt><dd>“hide”, “show”</dd>
+    <dt>View</dt><dd>“chase view”, “overhead”, “rider view”</dd>
   </dl>
   <h3>Keys</h3>
   <dl>
@@ -334,6 +336,7 @@
     <dt><kbd>.</kbd> <kbd>,</kbd></dt><dd>Gear up and down</dd>
     <dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Power, with no trainer</dd>
     <dt><kbd>→</kbd> <kbd>←</kbd></dt><dd>Skip 250 m ahead or back</dd>
+    <dt><kbd>V</kbd></dt><dd>View: rider, chase, overhead</dd>
     <dt><kbd>H</kbd></dt><dd>Hide everything</dd>
     <dt><kbd>M</kbd></dt><dd>Settings</dd>
   </dl>
@@ -4188,6 +4191,9 @@ st.rejoinKey = REJOIN_KEY;
     ...(LAB ? [[/\b(starry|stars|night|painting|van gogh)\b/, NOW, () => setWeather('starry')]] : []),
     [/\bmusic off\b/, () => setSound('music', false), () => {}],
     [/\bmusic\b/, () => setSound('music', true), () => {}],
+    [/\b(chase|behind)\b/, 'Chase view', () => setView('chase')],
+    [/\b(overhead|above|bird|drone|top)\b/, 'Overhead view', () => setView('top')],
+    [/\b(rider|first person|my eyes|pov|cockpit)\b/, 'Rider view', () => setView('pov')],
     [/\bghost off\b/, () => setGhost(false), () => {}],
     [/\bghost\b/, () => bestGhost ? setGhost(true) : 'No ghost yet', () => {}],
     [/\b(restart|start again|start over|new ride|from the start)\b/, 'Back to the start', () => restartRide()],
@@ -4461,13 +4467,13 @@ const pacer = { on: false, watts: 180, pw: 180, v: 6, gap: 0, wait: true, secs: 
 // A rider on a road bike, built from code: smooth lofted limbs and body, a proper frame, spoked wheels, drop bars, a saddle.
 // The legs follow the pedals (two-bone reach from hip to ankle, knees forward), the arms reach the hoods, the wheels turn.
 // The pacer is solid with an amber jersey; the ghost is the same rider, see-through.
-function buildRider(who, ghost) {
+function buildRider(who, ghost, jersey) {
   const V = (x, y, z) => new V3(x, y, z);
   const ghostMat = new THREE.MeshStandardMaterial({ color: 0xcfe6ff, emissive: 0x3f7fd0, emissiveIntensity: 0.9, roughness: 0.5, transparent: true, opacity: 0.55, depthWrite: false });
   const mat = (c, r = 0.7, m = 0) => ghost ? ghostMat : new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: m });
   const body = ghost ? ghostMat : new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 });
   const frameM = mat(0x23303d, 0.35, 0.55), blackM = mat(0x121315, 0.55), alloyM = mat(0x9a9ea3, 0.35, 0.8), tyreM = mat(0x1b1b1c, 0.9), tapeM = mat(0x16171a, 0.8), shoeM = mat(0xf0efea, 0.45);
-  const C = { jersey: [1.0, 0.62, 0.18], panel: [0.12, 0.13, 0.15], shorts: [0.07, 0.07, 0.08], skin: [0.75, 0.52, 0.4], sock: [0.94, 0.94, 0.92], glove: [0.1, 0.1, 0.11] };
+  const C = { jersey: jersey || [1.0, 0.62, 0.18], panel: [0.12, 0.13, 0.15], shorts: [0.07, 0.07, 0.08], skin: [0.75, 0.52, 0.4], sock: [0.94, 0.94, 0.92], glove: [0.1, 0.1, 0.11] };
   const add = (m, parent = who.rig) => { parent.add(m); return m; };
   const mesh = (g, m, parent) => add(new THREE.Mesh(g, m), parent);
 
@@ -4924,7 +4930,7 @@ function stepLap(dt) {
     lg.classList.toggle('gold', !quiet && n >= 0);
     const name = targetName(); $('lg-l').textContent = name[0].toUpperCase() + name.slice(1);
     $('lg-t').textContent = `Lap ${lap.n} · ${clockTime(lap.t)}`;
-    if (!gaze.yaw && !gaze.pitch) { hudEdge.set(0.24, 0.03, -0.11); rig.localToWorld(hudEdge).project(camera);            // never over the right-hand hood: in a narrow window it moves up above the bars
+    if (body.visible && !gaze.yaw && !gaze.pitch) { hudEdge.set(0.24, 0.03, -0.11); rig.localToWorld(hudEdge).project(camera);            // never over the right-hand hood: in a narrow window it moves up above the bars
     lg.classList.toggle('high', innerWidth - 30 - (hudEdge.x * 0.5 + 0.5) * innerWidth < 150); }
     lg.classList.toggle('credit', !!real);
   }
@@ -5289,6 +5295,53 @@ if (GAME) {
 }
 if (SCENERY !== null) { setClean(true); st.target = st.power = 90; if (SCENERY === 'nobars') rig.visible = false; }
 
+/* ---------- views: through your own eyes, chasing behind, or from overhead ----------
+   The rider view is the ride as it always was. The other two need you on the road, so you are drawn as a rider like the
+   pacer, in a blue jersey, on your line, leaning into bends and pedalling at your own cadence. V, the View buttons in
+   Settings, or voice switch between them; the choice is kept for next time. ?view=chase|top opens in one (for stills too).
+   Present Run keeps the rider view: it flies. Dragging the picture swings the chase and overhead cameras round you. */
+const VIEWS = ['pov', 'chase', 'top'], VIEW_KEY = 'golden-hour-ride-view';
+const view = { mode: 'pov', back: mkPose(), hd: new V3(), hd1: new V3(), cp: new V3(), lk: new V3(), off: new V3(), me: { crank: 0, pose: mkPose(), rig: new THREE.Group(), legs: [] } };
+buildRider(view.me, false, [0.16, 0.42, 0.86]);
+function setView(m) {
+  if (!VIEWS.includes(m)) return;
+  view.mode = m; view.hd.set(0, 0, 0);
+  document.querySelectorAll('#view button').forEach(b => b.classList.toggle('on', b.dataset.v === m));
+  try { localStorage.setItem(VIEW_KEY, m); } catch {}
+}
+document.querySelectorAll('#view button').forEach(b => b.addEventListener('click', () => setView(b.dataset.v)));
+addEventListener('keydown', e => { if ((e.key === 'v' || e.key === 'V') && !e.metaKey && !e.ctrlKey && !e.altKey && !(e.target instanceof HTMLInputElement)) setView(VIEWS[(VIEWS.indexOf(view.mode) + 1) % VIEWS.length]); });
+{ let m = QS.get('view'); if (!m) try { m = localStorage.getItem(VIEW_KEY); } catch {} if (m) setView(m); }
+st.view = view; st.setView = setView;                       // for testing
+function stepView(dt) {
+  const me = view.me, out = view.mode !== 'pov' && !st.game;
+  me.rig.visible = out; body.visible = !out;
+  if (!out) return;
+  // you, on the road: on your line, facing up it, leaning as the camera would have, pedals going round with the cadence
+  me.rig.position.copy(pose.p).addScaledVector(pose.r, LANE);
+  view.lk.copy(me.rig.position).add(pose.t); me.rig.lookAt(view.lk); me.rig.rotateZ(lean);
+  me.crank = phase; me.pedal(); me.roll(dt, st.v);
+  view.hd1.set(pose.t.x, 0, pose.t.z).normalize();
+  if (!view.hd.lengthSq()) view.hd.copy(view.hd1);
+  view.hd.lerp(view.hd1, Math.min(1, dt * 1.5)).normalize();      // the heading the overhead camera follows, eased so a hairpin does not whip it round
+  if (view.mode === 'chase') {                              // a few metres back down the road and up a little, so it climbs and turns as you did
+    at(st.s - 5.5, view.back);
+    view.cp.copy(view.back.p).addScaledVector(view.back.r, LANE); view.cp.y = Math.max(view.cp.y, pose.p.y - 1) + 2.1;
+    view.lk.copy(me.rig.position).addScaledVector(pose.t, 4); view.lk.y += 1.0;
+  } else {                                                  // high above and a little behind, looking down along the road ahead
+    view.cp.copy(me.rig.position).addScaledVector(view.hd, -12); view.cp.y += 20;
+    view.lk.copy(me.rig.position).addScaledVector(view.hd, 7);
+  }
+  if (gaze.yaw || gaze.pitch) {                             // dragging swings the camera round you rather than turning a head
+    view.off.copy(view.cp).sub(me.rig.position).applyAxisAngle(UP_AXIS, gaze.yaw * 1.5);
+    view.off.y = Math.max(0.6, view.off.y - gaze.pitch * view.off.length());
+    view.cp.copy(me.rig.position).add(view.off);
+  }
+  camera.position.copy(view.cp); camera.lookAt(view.lk);
+  const fov = PH.fov || (view.mode === 'chase' ? 58 + Math.min(st.v, 20) * 0.5 : 50);
+  if (Math.abs(fov - camera.fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
+}
+
 function tick() {
   const dt = Math.min(clock.getDelta(), 0.05);
   uTime.value += dt; if (snowStep) snowStep(uTime.value); if (santaStep) santaStep(uTime.value); if (starStep) starStep(uTime.value);
@@ -5352,6 +5405,7 @@ function tick() {
   if (gaze.yaw || gaze.pitch) { camera.rotateOnWorldAxis(UP_AXIS, gaze.yaw); camera.rotateX(gaze.pitch); }   // then the head turns
   const fov = PH.fov || 62 + Math.min(st.v, 20) * 0.75;
   if (Math.abs(fov - camera.fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  stepView(dt);
 
   stepPacer(dt);
   stepGhost(dt);
@@ -5413,7 +5467,8 @@ function tick() {
     if ($('h-pwn').textContent !== pl) { $('h-pwn').textContent = pl; $('h-pwn').hidden = !pl; $('h-power').classList.toggle('idle', !!pl); }
     // the numbers never sit over the handlebars: they take only the gap to the left-hand hood, in one row. When the row is too long for
     // the gap it is drawn smaller, down to six tenths; only on a screen too small even for that does it split, into even rows of lined-up columns
-    if (!gaze.yaw && !gaze.pitch) { hudEdge.set(-0.24, 0.03, -0.11); rig.localToWorld(hudEdge).project(camera);     // (left as it was while the head is turned: the bars slide across the screen then)
+    if (!body.visible) hudEdge.w = innerWidth * 0.45;      // no handlebars in the chase and overhead views: half the screen will do
+    else if (!gaze.yaw && !gaze.pitch) { hudEdge.set(-0.24, 0.03, -0.11); rig.localToWorld(hudEdge).project(camera);     // (left as it was while the head is turned: the bars slide across the screen then)
     hudEdge.w = Math.max(150, (hudEdge.x * 0.5 + 0.5) * innerWidth - 30 - 14); }
     { const hud = $('hud'), kids = [...hud.children].filter(d => !d.hidden), av = hudEdge.w || 150, now = performance.now(), key = kids.length + ':' + Math.round(av / 8);
       if (key !== hudEdge.key || now - (hudEdge.at || 0) > 1000) { hudEdge.key = key; hudEdge.at = now;      // (and once a second, as the numbers themselves grow longer)
