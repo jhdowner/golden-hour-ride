@@ -5454,8 +5454,8 @@ function stepView(dt) {
   view.hd1.set(pose.t.x, 0, pose.t.z).normalize();
   if (!view.hd.lengthSq()) view.hd.copy(view.hd1);
   view.hd.lerp(view.hd1, Math.min(1, dt * 1.5)).normalize();      // the heading the overhead camera follows, eased so a hairpin does not whip it round
-  if (view.mode === 'chase') {                              // a few metres back down the road and up a little, so it climbs and turns as you did
-    at(st.s - 5.5, view.back);
+  if (view.mode === 'chase') {                              // well back down the road and up a little, so it climbs and turns as you did
+    at(st.s - 16.5, view.back);
     view.cp.copy(view.back.p).addScaledVector(view.back.r, LANE); view.cp.y = Math.max(view.cp.y, pose.p.y - 1) + 2.1;
     view.lk.copy(me.rig.position).addScaledVector(pose.t, 4); view.lk.y += 1.0;
   } else {                                                  // high above and a little behind, looking down along the road ahead
