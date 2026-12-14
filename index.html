@@ -608,6 +608,23 @@ if (COURSE !== 'valley') {
   }
   const raw = Uint8Array.from(atob(real.dem), c => c.charCodeAt(0)), q = new Uint16Array(raw.buffer);
   real.h = Float32Array.from(q, v => real.demMin + v / 65535 * (real.demMax - real.demMin));     // surveyed ground heights, metres
+  // In a city the road's heights (the rider's own recording) and the satellite ground model can disagree by 10 m or more. The
+  // ground beside the road is then pulled up to meet it in a bank, and the road runs along a ridge above the streets and buildings.
+  // Keep the road's heights, so the climb is as ridden, and lift the city's ground to meet it instead, fading out over half a kilometre or so.
+  if (real.cover) {
+    const src = [], built = (x, z) => [[0, 0], [25, 0], [-25, 0], [0, 25], [0, -25]].filter(([a, b]) => real.cover(x + a, z + b) === 5).length >= 2;
+    for (let i = 0; i < real.road.length; i += 2) { const [x, y, z] = real.road[i]; if (!built(x, z)) continue; const d = y - demH(x, z); if (d > 1) src.push([x, z, d]); }
+    if (src.length) {
+      const g = real.cells, w = g + 1, c = real.size / g, R = 350, add = new Float32Array(w * w);
+      for (let iz = 0; iz < w; iz++) for (let ix = 0; ix < w; ix++) {
+        const x = -real.size / 2 + ix * c, z = -real.size / 2 + iz * c; let s = 0, ws = 0;
+        for (const [sx, sz, d] of src) { const qq = ((sx - x) ** 2 + (sz - z) ** 2) / (R * R); if (qq < 9) { const k = Math.exp(-qq); s += k * d; ws += k; } }
+        if (ws) add[iz * w + ix] = s / Math.max(ws, 1);
+      }
+      for (let i = 0; i < add.length; i++) real.h[i] += add[i];
+      real.lifted = src.length;
+    }
+  }
   $('credit').textContent = real.credit + ' ' + real.osm.credit;
 }
 // With the far country loaded, see it: thinner haze and a far clipping plane past its edge.
