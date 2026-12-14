@@ -27,6 +27,18 @@ Live: https://golden-hour-ride.space.fast/ · Leckhampton loop: https://golden-h
 - Race your ghost: ride a course for five minutes or more and stop, and your fastest ride there is kept in the browser. Turn on Ghost in Settings (or say "ghost") and a see-through rider rides it again beside you.
 - Use your phone as a gear shifter: open Connect bike, choose Pair phone and scan the code. Tap Weather, Pacer or Sound on the phone for their choices. When you stop, the phone shows what the ride came to, with your lap times, and can fetch the ride file from the laptop to save or share. This needs the small relay in `remote/`, so it works on the hosted site but not when the ride is run locally.
 
+## Build a course from your own ride
+
+`tools/build_course.py` turns a GPX file (export one from a Strava route or activity) into a course: the road from your track and its smoothed heights, the land around it from the Copernicus GLO-30 elevation model, and woods from ESA WorldCover. It needs `numpy` and `rasterio`.
+
+```bash
+python3 tools/build_course.py ride.gpx myride --name "My ride" --cell 20            # a loop
+python3 tools/build_course.py ride.gpx myclimb --name "My climb" --open --trim 300   # point to point, finishing at the end
+python3 tools/build_course.py ride.gpx repeats --name "Repeats" --loop-tail --laps 4 # only the loop the track closes at its end, four times
+```
+
+Add the id to `REAL_COURSES` near the top of the script in `index.html`, and open `?course=<id>`. On these courses descents fast-forward (the ride's distance and file still count only what you rode); `?ff=0` turns that off. A loop that leaves and comes home along the same road has that shared stretch cut off, so the course doesn't start at your door.
+
 ## Run it locally
 
 ```bash
@@ -46,6 +58,7 @@ Then open http://localhost:8791/.
 ## Credits
 
 - Textures: Poly Haven (CC0).
+- Courses built with `tools/build_course.py`: Copernicus DEM GLO-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018, provided under COPERNICUS by the European Union and ESA; ESA WorldCover 2021 (CC BY 4.0).
 - Terrain: Environment Agency LiDAR Composite DTM, Open Government Licence v3.0.
 - Roads, woodland and field boundaries: © OpenStreetMap contributors, ODbL.
 - 3D engine: Three.js (MIT), loaded from jsDelivr.
