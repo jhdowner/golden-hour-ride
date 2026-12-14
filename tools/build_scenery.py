@@ -27,6 +27,8 @@ ap.add_argument('--flora', default='', help="tree mix: '' (English broadleaf) or
 ap.add_argument('--far', type=float, default=48000, help='width of the far country, metres')
 ap.add_argument('--far-cell', type=float, default=100, help='far terrain cell, metres')
 ap.add_argument('--no-buildings', action='store_true')
+ap.add_argument('--no-streets', action='store_true')
+ap.add_argument('--drive', default='right', help="which side of the road traffic keeps to: 'right' or 'left'")
 ap.add_argument('--town', default='brick', help="walls: 'brick' (red brick, as in Bogotá) or 'stone'")
 ap.add_argument('--overture', default='2026-11-18.0', help='Overture Maps release')
 ap.add_argument('--cache', default='tools/.cache')
@@ -178,9 +180,114 @@ if not a.no_buildings:
     bpack = base64.b64encode(arr.tobytes()).decode()
     print('buildings: %d (of %d in the square)' % (nb, len(tb)))
 
+# ---- city streets from Overture Maps (transportation theme, ODbL): the carriageways and cross-streets around the road in town,
+#      the rider's own place on it (in the traffic, or on a bike path in the median), and traffic lights at the main junctions
+streets, city, signals = [], {'spans': [], 'med': []}, []
+if not a.no_streets:
+    import pyarrow.dataset as ds, pyarrow.fs as pfs, pyarrow.compute as pc, pyarrow.parquet as pq
+    from shapely import wkb
+    from shapely.geometry import LineString, Point
+    cache = os.path.join(a.cache, f'{a.id}_segments_{a.overture}.parquet')
+    W, E = lon0 - SIZE / 2 / kx, lon0 + SIZE / 2 / kx; S, N = lat0 - SIZE / 2 / kz, lat0 + SIZE / 2 / kz
+    if not os.path.exists(cache):
+        print('  reading Overture road segments')
+        d = ds.dataset(f'overturemaps-us-west-2/release/{a.overture}/theme=transportation/type=segment/', filesystem=pfs.S3FileSystem(anonymous=True, region='us-west-2'), format='parquet')
+        f = (pc.field('bbox', 'xmin') < E) & (pc.field('bbox', 'xmax') > W) & (pc.field('bbox', 'ymin') < N) & (pc.field('bbox', 'ymax') > S)
+        pq.write_table(d.to_table(columns=['id', 'names', 'subtype', 'class', 'geometry'], filter=f), cache)
+    CARS = {'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'residential', 'unclassified', 'living_street'}
+    segs, cycle = [], []
+    for s in pq.read_table(cache).to_pylist():
+        if s['subtype'] != 'road' or s['class'] not in CARS | {'cycleway'}: continue
+        g = wkb.loads(s['geometry'])
+        L = LineString([((lo - lon0) * kx, -(la - lat0) * kz) for lo, la in g.coords])
+        if L.length < 1: continue
+        (cycle if s['class'] == 'cycleway' else segs).append({'L': L, 'cls': s['class'], 'name': (s['names'] or {}).get('primary') or ''})
+    # the road at every point: where it is, which way it runs, how far along
+    RP = np.array(course['road'])[:, [0, 2]]
+    RS = np.r_[0, np.cumsum(np.hypot(*np.diff(RP, axis=0).T))]
+    TG = np.gradient(RP, axis=0); TG /= np.linalg.norm(TG, axis=1)[:, None]
+    RT = np.c_[-TG[:, 1], TG[:, 0]]                                         # to the rider's right (x east, z south)
+    def cover_at(x, z):
+        ix, iz = int(round((x + SIZE / 2) / (SIZE / CELLS))), int(round((z + SIZE / 2) / (SIZE / CELLS)))
+        return cover[iz, ix] if 0 <= ix <= CELLS and 0 <= iz <= CELLS else 0
+    urban = np.array([sum(cover_at(x + u, z + v) == 5 for u, v in ((0, 0), (25, 0), (-25, 0), (0, 25), (0, -25))) >= 2 for x, z in RP])
+    def built_share(x, z, r=150):                                           # a city, not a village or a few houses along a country road
+        ix, iz, k = int(round((x + SIZE / 2) / (SIZE / CELLS))), int(round((z + SIZE / 2) / (SIZE / CELLS))), int(r / (SIZE / CELLS))
+        w = cover[max(0, iz - k): iz + k + 1, max(0, ix - k): ix + k + 1]; return (w == 5).mean() if w.size else 0
+    share = np.array([built_share(x, z) for x, z in RP]); urban &= share > 0.6
+    print('  built-up share along the road:', ' '.join('%.0f' % (v * 100) for v in share[::20]))
+    for _ in range(3): urban = urban | (np.r_[urban[1:], False] & np.r_[False, urban[:-1]])          # close one-point gaps
+    def direction(L, p):                                                    # the segment's direction near a point
+        t = L.project(Point(*p)); q0, q1 = L.interpolate(max(0, t - 4)), L.interpolate(min(L.length, t + 4))
+        v = np.array([q1.x - q0.x, q1.y - q0.y]); n = np.linalg.norm(v); return v / n if n else v
+    # each carriageway: is it one side of a divided road (a parallel twin with the same name), and how many lanes
+    for sg in segs:
+        mid = sg['L'].interpolate(0.5, normalized=True); dv = direction(sg['L'], (mid.x, mid.y))
+        sg['one'] = any(o is not sg and o['name'] == sg['name'] and sg['name'] and 6 < o['L'].distance(mid) < 30 and abs(direction(o['L'], (mid.x, mid.y)) @ dv) > 0.85 for o in segs if o['L'].distance(mid) < 30)
+        sg['lanes'] = {'motorway': 3, 'trunk': 3, 'primary': 3, 'secondary': 2, 'tertiary': 2}.get(sg['cls'], 1) if sg['one'] else {'motorway': 4, 'trunk': 4, 'primary': 4, 'secondary': 4, 'tertiary': 2}.get(sg['cls'], 2)
+        sg['w'] = sg['lanes'] * 3.2 if sg['one'] or sg['lanes'] > 2 else 6.5
+    # beside each point of the road in town: the nearest carriageway running alongside on the left and on the right, and a bike path
+    own, kind = set(), np.zeros(len(RP), int)
+    side_l, side_r = np.full(len(RP), np.nan), np.full(len(RP), np.nan)
+    for i, (p, t, rt) in enumerate(zip(RP, TG, RT)):
+        if not urban[i]: continue
+        P0 = Point(*p); best_l, best_r = None, None
+        for k, sg in enumerate(segs):
+            dd = sg['L'].distance(P0)
+            if dd > 20 or abs(direction(sg['L'], p) @ t) < 0.85: continue
+            q = sg['L'].interpolate(sg['L'].project(P0)); off = float((np.array([q.x, q.y]) - p) @ rt)
+            if off < 0 and (best_l is None or off > best_l[0]): best_l = (off, k)
+            if off >= 0 and (best_r is None or off < best_r[0]): best_r = (off, k)
+        path = any(c['L'].distance(P0) < 6 and abs(direction(c['L'], p) @ t) > 0.85 for c in cycle)
+        if path and best_l and best_r and best_l[0] > -14 and best_r[0] < 14:          # on a bike path between the two carriageways
+            kind[i] = 2
+            side_l[i] = best_l[0] + segs[best_l[1]]['w'] / 2; side_r[i] = best_r[0] - segs[best_r[1]]['w'] / 2
+        else:                                                               # in the traffic: the carriageway it runs on is the ride's own road
+            kind[i] = 1
+            for b in (best_l, best_r):
+                if b and abs(b[0]) < 6: own.add(b[1])
+    for i in range(1, len(kind) - 1):                                       # a single odd point out takes its neighbours' kind
+        if kind[i - 1] == kind[i + 1] != kind[i]: kind[i] = kind[i - 1]
+    i = 0
+    while i < len(kind):
+        j = i
+        while j + 1 < len(kind) and kind[j + 1] == kind[i]: j += 1
+        if kind[i] and RS[j] - RS[i] >= 60: city['spans'].append([round(RS[i], 1), round(RS[j], 1), int(kind[i])])
+        i = j + 1
+    merged = []
+    for sp in city['spans']:                                                # join two stretches of the same kind with only a short break between
+        if merged and merged[-1][2] == sp[2] and sp[0] - merged[-1][1] < 80: merged[-1][1] = sp[1]
+        else: merged.append(sp)
+    city['spans'] = merged
+    for i in range(len(kind)):
+        if kind[i] != 2 and any(a0 <= RS[i] <= a1 and k == 2 for a0, a1, k in merged): kind[i], side_l[i], side_r[i] = 2, -1.6, 1.6
+    for i in range(len(kind)):
+        if kind[i] == 2: city['med'].append([round(RS[i], 1), round(min(-1.6, side_l[i]), 2), round(max(1.6, side_r[i]), 2)])
+    # the streets to draw: in town, near the road, apart from the ride's own carriageway
+    town = RP[urban]
+    for k, sg in enumerate(segs):
+        if k in own or not len(town): continue
+        if np.min(np.hypot(*(town - np.array(sg['L'].interpolate(0.5, normalized=True).coords[0])).T)) > 320 + sg['L'].length / 2: continue
+        n = max(2, int(sg['L'].length / 3) + 1)
+        pts = [sg['L'].interpolate(t, normalized=True) for t in np.linspace(0, 1, n)]
+        streets.append({'p': [v for q in pts for v in (round(q.x, 1), round(q.y, 1))], 'w': round(sg['w'], 1), 'n': sg['lanes'], 'one': int(sg['one'])})
+    # traffic lights where a main street crosses the road in town, one for the rider's side of the junction
+    seen = []
+    for sg in segs:
+        if sg['cls'] not in ('primary', 'secondary', 'tertiary', 'trunk'): continue
+        for i in np.where(kind > 0)[0]:
+            p = RP[i]
+            if kind[i] == 1 and sg['cls'] == 'tertiary': continue           # beside the traffic, lights only where a bigger street crosses
+            if sg['L'].distance(Point(*p)) > 10 or abs(direction(sg['L'], p) @ TG[i]) > 0.5: continue
+            if any(abs(RS[i] - s0) < 40 for s0 in seen): continue
+            seen.append(RS[i])
+            signals.append([round(float(RS[i]), 1), int(kind[i]), round(float(side_r[i]) if kind[i] == 2 else 3.5, 2)])
+            break
+    print('streets: %d drawn, %d in town spans (%s), %d traffic lights' % (len(streets), len(city['spans']), ', '.join('%d-%d m %s' % (s0, s1, 'median path' if k == 2 else 'street') for s0, s1, k in city['spans']), len(signals)))
+
 credit = ('Land cover: ESA WorldCover 2021 (CC BY 4.0). Far country: Copernicus DEM GLO-30.'
-          + (' Buildings: Overture Maps Foundation (ODbL), incl. © OpenStreetMap contributors.' if nb else ''))
+          + (' Buildings' + (' and streets' if streets else '') + ': Overture Maps Foundation (ODbL), incl. © OpenStreetMap contributors.' if nb or streets else ''))
 osm = {'buildings': [], 'trees': [], 'lines': [], 'woods': base64.b64encode(np.packbits(woods.ravel(), bitorder='little').tobytes()).decode(),
-       'cover': pack4(cover), 'far': far, 'bpack': bpack, 'town': a.town, 'flora': a.flora, 'credit': credit}
+       'cover': pack4(cover), 'far': far, 'bpack': bpack, 'town': a.town, 'flora': a.flora, 'drive': a.drive, 'streets': streets, 'city': city, 'signals': signals, 'credit': credit}
 open(f'assets/{a.id}_osm.js', 'w').write('window.RIDE_COURSES[%s].osm = %s;\n' % (json.dumps(a.id), json.dumps(osm)))
 print('wrote assets/%s_osm.js (%d KB)' % (a.id, os.path.getsize(f'assets/{a.id}_osm.js') // 1024))

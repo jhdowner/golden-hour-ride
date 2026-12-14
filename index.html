@@ -608,6 +608,23 @@ if (COURSE !== 'valley') {
   }
   const raw = Uint8Array.from(atob(real.dem), c => c.charCodeAt(0)), q = new Uint16Array(raw.buffer);
   real.h = Float32Array.from(q, v => real.demMin + v / 65535 * (real.demMax - real.demMin));     // surveyed ground heights, metres
+  // In a city the road's heights (the rider's own recording) and the satellite ground model can disagree by 10 m or more. The
+  // ground beside the road is then pulled up to meet it in a bank, and the road runs along a ridge above the streets and buildings.
+  // Keep the road's heights, so the climb is as ridden, and lift the city's ground to meet it instead, fading out over half a kilometre or so.
+  if (real.cover) {
+    const src = [], built = (x, z) => [[0, 0], [25, 0], [-25, 0], [0, 25], [0, -25]].filter(([a, b]) => real.cover(x + a, z + b) === 5).length >= 2;
+    for (let i = 0; i < real.road.length; i += 2) { const [x, y, z] = real.road[i]; if (!built(x, z)) continue; const d = y - demH(x, z); if (d > 1) src.push([x, z, d]); }
+    if (src.length) {
+      const g = real.cells, w = g + 1, c = real.size / g, R = 350, add = new Float32Array(w * w);
+      for (let iz = 0; iz < w; iz++) for (let ix = 0; ix < w; ix++) {
+        const x = -real.size / 2 + ix * c, z = -real.size / 2 + iz * c; let s = 0, ws = 0;
+        for (const [sx, sz, d] of src) { const qq = ((sx - x) ** 2 + (sz - z) ** 2) / (R * R); if (qq < 9) { const k = Math.exp(-qq); s += k * d; ws += k; } }
+        if (ws) add[iz * w + ix] = s / Math.max(ws, 1);
+      }
+      for (let i = 0; i < add.length; i++) real.h[i] += add[i];
+      real.lifted = src.length;
+    }
+  }
   $('credit').textContent = real.credit + ' ' + real.osm.credit;
 }
 // With the far country loaded, see it: thinner haze and a far clipping plane past its edge.
@@ -805,6 +822,26 @@ function nearRoad(x, z) {
   return near;
 }
 
+/* ---------- the road in town (build_scenery.py, Overture Maps): where the ride runs in the traffic between pavements (1), or on a
+   bike path in the median of a divided road (2), and how far the median reaches on each side before the carriageways ---------- */
+const CITY = real && real.osm.city && real.osm.city.spans.length ? real.osm.city : null;
+const URB = new Uint8Array(N), MEDL = new Float32Array(N).fill(-1.6), MEDR = new Float32Array(N).fill(1.6);
+if (CITY) {
+  for (let i = 0; i < N; i++) { const sv = i * LEN / N; for (const [a, b, k] of CITY.spans) if (sv >= a && sv <= b) URB[i] = k; }
+  const M = CITY.med, ml = new Float32Array(N), mr = new Float32Array(N);
+  for (let i = 0, m = 0; i < N; i++) {
+    if (URB[i] !== 2 || !M.length) continue;
+    const sv = i * LEN / N; while (m + 1 < M.length && M[m + 1][0] < sv) m++;
+    const A = M[m], B = M[Math.min(m + 1, M.length - 1)], t = B[0] > A[0] ? Math.min(1, Math.max(0, (sv - A[0]) / (B[0] - A[0]))) : 0;
+    MEDL[i] = A[1] + (B[1] - A[1]) * t; MEDR[i] = A[2] + (B[2] - A[2]) * t;
+  }
+  for (let pass = 0; pass < 2; pass++) {                    // smooth out the wobble of a GPS track against the mapped kerbs
+    for (let i = 0; i < N; i++) { let a = 0, b = 0, n = 0; for (let j = Math.max(0, i - 12); j <= Math.min(N - 1, i + 12); j++) if (URB[j] === 2) { a += MEDL[j]; b += MEDR[j]; n++; } ml[i] = n ? a / n : -1.6; mr[i] = n ? b / n : 1.6; }
+    MEDL.set(ml); MEDR.set(mr);
+  }
+  for (let i = 0; i < N; i++) { MEDL[i] = Math.min(-1.6, MEDL[i]); MEDR[i] = Math.max(1.6, MEDR[i]); }
+}
+
 /* ---------- open country (four seasons) ---------- */
 const OPEN = SEASON ? [[0.12, 0.21, 'lake'], [0.31, 0.42, 'wheat'], [0.51, 0.60, 'meadow'], [0.70, 0.81, 'tree'], [0.90, 1.0, 'rape']] : [];
 const openAt = fr => OPEN.find(o => fr >= o[0] && fr < o[1]);
@@ -883,8 +920,8 @@ function terrainH(x, z) {
   if (PORT || PASS) return 0;
   const b = baseH(x, z), n = nearRoad(x, z);
   if (!n) return SEASON ? shapeOpen(x, z, b, 99) : b;
-  const k = real ? smooth(6, 34, n.d) : ALPINE || COAST ? smooth(6.5, 30, n.d) : smooth(9, 62, n.d);     // a real hillside keeps its shape closer to the road
-  let h = (n.y - 0.6) * (1 - k) + b * k;
+  const k = real && URB[n.i] ? smooth(22, 70, n.d) : real ? smooth(6, 34, n.d) : ALPINE || COAST ? smooth(6.5, 30, n.d) : smooth(9, 62, n.d);     // a real hillside keeps its shape closer to the road
+  let h = (n.y - (URB[n.i] ? 0.06 : 0.6)) * (1 - k) + b * k;        // in town the ground beside the road is pavement and street, level with it
   if (SEASON) h = shapeOpen(x, z, h, n.d);
   return h;
 }
@@ -934,7 +971,7 @@ tGeo.computeVertexNormals();
     col.lerp(white, rk);   // tint the grass, leave rock alone
     if (real && real.cover) {                              // what the land is today (ESA WorldCover): forest floor, pasture, the city's paving
       const c = real.cover(x, z), v = 0.85 + 0.3 * fbm(x / 23 + 7, z / 23 + 3, 3);
-      if (c === 5 || c === 6) { rk = Math.max(rk, c === 5 ? 0.85 : 0.7); col.setRGB(c === 5 ? 0.92 * v : 1.0 * v, c === 5 ? 0.8 * v : 0.88 * v, c === 5 ? 0.74 * v : 0.74 * v); }
+      if (c === 5 || c === 6) { rk = Math.max(rk, c === 5 ? 0.92 : 0.7); col.setRGB(c === 5 ? 0.78 * v : 1.0 * v, c === 5 ? 0.78 * v : 0.88 * v, c === 5 ? 0.8 * v : 0.74 * v); }
       else if (c === 1) col.multiply(_cvTree.setRGB(0.5 * v, 0.64 * v, 0.42 * v));
       else if (c === 2) col.multiply(_cvTree.setRGB(0.78 * v, 0.8 * v, 0.55 * v));
       else if (c === 3) col.multiply(_cvTree.setRGB(1.06, 1.0, 0.78));
@@ -1212,13 +1249,14 @@ if (COAST) {
 
 /* ---------- road ---------- */
 const TILES = Math.round(LEN / 12);
-function strip(offA, dyA, offB, dyB, uA, uB, vTiles) {
+function strip(offA, dyA, offB, dyB, uA, uB, vTiles, keep = SHOWN) {      // offsets may be numbers or functions of the road index
   const pos = new Float32Array((N + 1) * 6), uv = new Float32Array((N + 1) * 4), idx = new Uint32Array(N * 6);
+  const fA = typeof offA === 'function' ? offA : () => offA, fB = typeof offB === 'function' ? offB : () => offB;
   for (let i = 0; i <= N; i++) {
-    const j = i % N, p = P[j], r = R[j];
-    pos.set([p.x + r.x * offA, p.y + dyA, p.z + r.z * offA, p.x + r.x * offB, p.y + dyB, p.z + r.z * offB], i * 6);
+    const j = i % N, p = P[j], r = R[j], oA = fA(j), oB = fB(j);
+    pos.set([p.x + r.x * oA, p.y + dyA, p.z + r.z * oA, p.x + r.x * oB, p.y + dyB, p.z + r.z * oB], i * 6);
     uv.set([uA, i / N * vTiles, uB, i / N * vTiles], i * 4);
-    if (i < N && SHOWN(i)) idx.set([2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2], i * 6);
+    if (i < N && keep(i)) idx.set([2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2], i * 6);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
@@ -1286,7 +1324,7 @@ function wetTex() {   // roughness: mostly damp, with glassy standing water in t
 }
 const asphaltMap = asphaltTex();
 const asphaltNormal = imgTex(imgAsphaltN); asphaltNormal.repeat.set(7 / 3, 4);
-const road = new THREE.Mesh(strip(-3.5, 0, 3.5, 0, 0, 1, TILES),
+const road = new THREE.Mesh(strip(-3.5, 0, 3.5, 0, 0, 1, TILES, i => SHOWN(i) && URB[i] !== 2),
   new THREE.MeshStandardMaterial({ map: asphaltMap, roughnessMap: wetTex(), roughness: 1, metalness: 0, normalMap: asphaltNormal, normalScale: new THREE.Vector2(1.2, 1.2), envMapIntensity: 1 }));
 road.receiveShadow = true;
 scene.add(road); if (PORT || PASS) road.visible = false;
@@ -1370,8 +1408,94 @@ function shoulderTex() {
 litterize(road.material, 'road'); snowify(road.material, 'road');
 const shoulderMat = new THREE.MeshStandardMaterial({ map: shoulderTex(), roughness: 1 });
 litterize(shoulderMat, 'ground'); snowify(shoulderMat, 'ground');
-if (!PORT && !PASS) for (const g of [strip(-6.8, -0.72, -3.5, 0.005, 1, 0, LEN / 5), strip(3.5, 0.005, 6.8, -0.72, 0, 1, LEN / 5)]) {
+if (!PORT && !PASS) for (const g of [strip(-6.8, -0.72, -3.5, 0.005, 1, 0, LEN / 5, i => SHOWN(i) && !URB[i]), strip(3.5, 0.005, 6.8, -0.72, 0, 1, LEN / 5, i => SHOWN(i) && !URB[i])]) {
   const m = new THREE.Mesh(g, shoulderMat); m.receiveShadow = true; scene.add(m);
+}
+
+/* ---------- the road in town: pavements and kerbs, the bike path down the median, the streets around, traffic lights ---------- */
+if (CITY) {
+  const concrete = speckleTex(256, 172, 40, 2600);
+  const walkMat = new THREE.MeshStandardMaterial({ map: concrete, color: 0xd2ccc2, roughness: 0.95 }), kerbMat = new THREE.MeshStandardMaterial({ color: 0xc4beb4, roughness: 0.9, side: THREE.DoubleSide });
+  const lawn = imgTex(imgGrass, true), medMat = new THREE.MeshStandardMaterial({ map: lawn, color: 0xc4d0a4, roughness: 1 });
+  const pathMat = new THREE.MeshStandardMaterial({ map: asphaltMap, color: 0xf4a08c, roughness: 0.92, normalMap: asphaltNormal });      // Bogotá's ciclorrutas: red, with a dashed line down the middle
+  const put = (g, m) => { const me = new THREE.Mesh(g, m); me.receiveShadow = true; scene.add(me); };
+  const st = i => SHOWN(i) && URB[i] === 1, md = i => SHOWN(i) && URB[i] === 2;
+  put(strip(3.5, 0, 3.5, 0.15, 0, 1, 1, st), kerbMat); put(strip(-3.5, 0.15, -3.5, 0, 0, 1, 1, st), kerbMat);                  // between the traffic and the pavement
+  put(strip(3.5, 0.15, 7.5, 0.15, 0, 1, LEN / 3, st), walkMat); put(strip(-7.5, 0.15, -3.5, 0.15, 0, 1, LEN / 3, st), walkMat);
+  put(strip(-1.3, 0.13, 1.3, 0.13, 0.04, 0.96, TILES, md), pathMat);                                                               // the bike path, on the raised median
+  put(strip(i => MEDL[i], 0.12, -1.3, 0.12, 0, 1, LEN / 4, md), medMat); put(strip(1.3, 0.12, i => MEDR[i], 0.12, 0, 1, LEN / 4, md), medMat);
+  put(strip(i => MEDL[i], 0, i => MEDL[i], 0.12, 0, 1, 1, md), kerbMat); put(strip(i => MEDR[i], 0.12, i => MEDR[i], 0, 0, 1, 1, md), kerbMat);
+}
+if (real && real.osm.streets && real.osm.streets.length) {      // every street around, as a ribbon on the ground with its lanes painted
+  const laneTex = (n, one) => {
+    const [c, g] = canvas2d(256, 512);
+    for (let y = 0; y < 512; y += 128) for (let x = 0; x < 256; x += 128) g.drawImage(imgAsphalt, x, y, 128, 128);
+    g.fillStyle = 'rgba(8,8,12,0.25)'; g.fillRect(0, 0, 256, 512);
+    g.fillStyle = 'rgba(226,222,210,0.9)'; g.fillRect(3, 0, 5, 512); g.fillRect(248, 0, 5, 512);              // edge lines
+    for (let k = 1; k < n; k++) {
+      const x = k / n * 256;
+      if (!one && k === n / 2) { g.fillStyle = 'rgba(232,186,40,0.95)'; g.fillRect(x - 7, 0, 4, 512); g.fillRect(x + 3, 0, 4, 512); }     // two-way: double yellow down the middle
+      else { g.fillStyle = 'rgba(226,222,210,0.9)'; for (let y = 0; y < 512; y += 256) g.fillRect(x - 2, y, 4, 110); }                 // lanes: white dashes
+    }
+    const t = new THREE.CanvasTexture(c); t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = MAX_ANISO; return t;
+  };
+  const groups = new Map(), W0 = { pos: [], uv: [], idx: [] };
+  for (const sg of real.osm.streets) {
+    const key = sg.n + ':' + sg.one; if (!groups.has(key)) groups.set(key, { pos: [], uv: [], idx: [], n: sg.n, one: sg.one });
+    const G = groups.get(key), p = sg.p, m = p.length / 2, hw = sg.w / 2; let v = 0;
+    for (let k = 0; k < m; k++) {
+      const x = p[2 * k], z = p[2 * k + 1], a = Math.max(0, k - 1), b = Math.min(m - 1, k + 1);
+      let tx = p[2 * b] - p[2 * a], tz = p[2 * b + 1] - p[2 * a + 1]; const L = Math.hypot(tx, tz) || 1; tx /= L; tz /= L;
+      if (k) v += Math.hypot(x - p[2 * k - 2], z - p[2 * k - 1]);
+      const base = G.pos.length / 3;
+      for (const sd of [-1, 1]) { const X = x - tz * sd * hw, Z = z + tx * sd * hw; G.pos.push(X, meshH(X, Z) + 0.04, Z); G.uv.push(sd < 0 ? 0 : 1, v / 12); }
+      if (k) G.idx.push(base - 2, base - 1, base, base - 1, base + 1, base);
+      const wb = W0.pos.length / 3;                         // and a pavement each side
+      for (const sd of [-1, 1]) { const X = x - tz * sd * (hw + 2.6), Z = z + tx * sd * (hw + 2.6); W0.pos.push(X, meshH(X, Z) + 0.03, Z); W0.uv.push(sd < 0 ? 0 : 1, v / 3); }
+      if (k) W0.idx.push(wb - 2, wb - 1, wb, wb - 1, wb + 1, wb);
+    }
+  }
+  for (const G of groups.values()) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(G.pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(G.uv, 2)); g.setIndex(G.idx); g.computeVertexNormals();
+    const me = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map: laneTex(G.n, G.one), roughness: 0.95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }));
+    me.receiveShadow = true; scene.add(me);
+  }
+  { const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(W0.pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(W0.uv, 2)); g.setIndex(W0.idx); g.computeVertexNormals();
+    const me = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map: speckleTex(256, 172, 40, 2600), color: 0xd2ccc2, roughness: 0.95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -1 }));
+    me.receiveShadow = true; scene.add(me); }
+  st0.streets = real.osm.streets.length;
+}
+if (CITY && real.osm.signals) {        // traffic lights at the main junctions: one over the carriageway beside you, and a small one for the bike path
+  const dark = new THREE.MeshStandardMaterial({ color: 0x23262a, roughness: 0.6, metalness: 0.4 }), grey = new THREE.MeshStandardMaterial({ color: 0x8d9297, roughness: 0.5, metalness: 0.5 });
+  const lamp = c => new THREE.MeshBasicMaterial({ color: c }), off = [lamp(0x2a0806), lamp(0x2a1e05)], green = lamp(new THREE.Color(0.35, 3.2, 1.1));
+  const disc = new THREE.CircleGeometry(0.1, 16), basis = new THREE.Matrix4(), upv = new V3(0, 1, 0), back = new V3();
+  const head = (grp, x, y, k) => {        // a housing with red, amber and green; green lit
+    const hb = new THREE.Mesh(new THREE.BoxGeometry(0.34 * k, 0.98 * k, 0.24 * k), dark); hb.position.set(x, y, 0); grp.add(hb);
+    [off[0], off[1], green].forEach((m, j) => { const d = new THREE.Mesh(disc, m); d.scale.setScalar(k); d.position.set(x, y + (0.3 - j * 0.3) * k, 0.125 * k); grp.add(d); });
+  };
+  for (const [sv, kind, edge] of real.osm.signals) {
+    const i = ((Math.round((sv - 12) / LEN * N)) % N + N) % N;
+    if (!SHOWN(i)) continue;
+    const grp = new THREE.Group(), p = P[i], r = R[i];
+    back.copy(T[i]).negate(); back.y = 0; back.normalize();
+    basis.makeBasis(new V3(r.x, 0, r.z).normalize(), upv, back); grp.quaternion.setFromRotationMatrix(basis);
+    const out = kind === 2 ? MEDR[i] + 10.2 : 4.4, arm = kind === 2 ? 7 : 4.2;      // the far kerb of the carriageway on your right, or the pavement
+    grp.position.set(p.x + r.x * out, meshH(p.x + r.x * out, p.z + r.z * out), p.z + r.z * out);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.12, 6.2, 10).translate(0, 3.1, 0), grey); grp.add(pole);
+    const am = new THREE.Mesh(new THREE.BoxGeometry(arm, 0.14, 0.14).translate(-arm / 2, 5.9, 0), grey); grp.add(am);
+    head(grp, -arm + 0.6, 5.3, 1); head(grp, -arm * 0.45, 5.3, 1);
+    head(grp, 0.3, 3.0, 0.9);
+    scene.add(grp);
+    if (kind === 2) {                     // the bike path's own light, on a short post at its edge
+      const g2 = new THREE.Group(); g2.quaternion.copy(grp.quaternion);
+      g2.position.set(p.x + r.x * 1.7, p.y + 0.12, p.z + r.z * 1.7);
+      g2.add(new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 2.4, 8).translate(0, 1.2, 0), grey)); head(g2, 0, 2.55, 0.6);
+      scene.add(g2);
+    }
+  }
+  st0.signals = real.osm.signals.length;
 }
 
 /* ---------- grass along the verge (chunks, only the near ones are drawn) ---------- */
@@ -1443,6 +1567,7 @@ if (!PORT && !PASS) {
     const mesh = new THREE.InstancedMesh(tuftGeo, grassMat, COUNT);
     for (let k = 0; k < COUNT; k++) {
       const i = c0 + Math.floor(rnd() * PER), side = rnd() < 0.5 ? -1 : 1, d = 3.55 + Math.pow(rnd(), 1.6) * 12.5, j = (rnd() - 0.5) * 1.5;
+      if (URB[i]) { mesh.setMatrixAt(k, m4.makeScale(0, 0, 0)); continue; }          // in town: pavement, not verge
       const x = P[i].x + R[i].x * side * d + T[i].x * j, z = P[i].z + R[i].z * side * d + T[i].z * j;
       let y = meshH(x, z);
       if (d < 6.8) y = Math.max(y, P[i].y + T[i].y * j - 0.72 * (d - 3.5) / 3.3);
@@ -1999,6 +2124,10 @@ if (!PORT && !COAST && !PASS) {
   const built = new Set(), cellKey = (x, z) => Math.floor(x / 10) * 4096 + Math.floor(z / 10);
   if (real) {
     for (const [bx, bz, w] of real.osm.buildings) for (let dx = -w / 2 - 4; dx <= w / 2 + 4; dx += 10) for (let dz = -w / 2 - 4; dz <= w / 2 + 4; dz += 10) built.add(cellKey(bx + dx, bz + dz));
+    for (const sg of real.osm.streets || []) for (let k = 0; k < sg.p.length; k += 2) for (let o = -sg.w / 2 - 2; o <= sg.w / 2 + 2; o += 4) {     // no trees in the street
+      const a = Math.max(0, k - 2), b = Math.min(sg.p.length - 2, k + 2), tx = sg.p[b] - sg.p[a], tz = sg.p[b + 1] - sg.p[a + 1], L = Math.hypot(tx, tz) || 1;
+      built.add(cellKey(sg.p[k] - tz / L * o, sg.p[k + 1] + tx / L * o));
+    }
     for (const [x, z] of real.osm.trees) { const nr = nearRoad(x, z); if (!nr || nr.d > 5.5) spots.push([x, meshH(x, z), z]); }     // mapped street and field trees
   }
   for (let n = 0; n < (real ? 320000 : ALPINE ? 280000 : 70000) && spots.length < (real ? 26000 : ALPINE ? 13000 : 7000); n++) {
@@ -4451,7 +4580,8 @@ addEventListener('pointerdown', startAudio); addEventListener('keydown', startAu
 
 /* ---------- ride ---------- */
 const QS = new URLSearchParams(location.search), STILL = QS.has('still'), PH = { h: +QS.get('camh') || 1.52, look: QS.has('looky') ? +QS.get('looky') : 0.3, fov: +QS.get('fov') || 0 };      // photo mode: where the still camera stands and looks
-const MASS = 80, LANE = STILL || COAST ? 0 : -1.75, clock = new THREE.Clock();      // on the coast you have the road to yourself, so you ride the crown of it
+const MASS = 80, LANE0 = STILL || COAST ? 0 : real && real.osm.drive === 'right' ? 1.75 : -1.75, clock = new THREE.Clock();      // keep to the side of the road the country drives on
+let LANE = LANE0;      // on the coast you have the road to yourself, so you ride the crown of it
 const pose = mkPose(), ahead = mkPose(), probe = mkPose(), look = new V3(), sunNdc = new V3(), fwd = new V3();
 
 /* ---------- pacer: a computer rider who holds a steady power on the same road ----------
@@ -5330,6 +5460,7 @@ function tick() {
   grade += (pose.t.y * 100 - grade) * Math.min(1, dt * 2);
 
   // camera: follow the lane, look down the road, lean into bends, rock with the pedals
+  if (CITY && !STILL) { const li = Math.floor(st.s / LEN * N) % N; LANE += ((URB[li] === 2 ? 0 : LANE0) - LANE) * Math.min(1, dt * 1.2); }      // on a bike path, ride its middle
   at(st.s, pose); at(st.s + 9, ahead); at(st.s + 4, probe);
   uMeadow.value.set(pose.p.x + pose.t.x * 78, pose.p.z + pose.t.z * 78);      // most of the meadow sits in front of you
   const kappa = -(pose.t.z * probe.t.x - pose.t.x * probe.t.z) / 4;
