@@ -5458,9 +5458,9 @@ function stepView(dt) {
     at(st.s - 16.5, view.back);
     view.cp.copy(view.back.p).addScaledVector(view.back.r, LANE); view.cp.y = Math.max(view.cp.y, pose.p.y - 1) + 2.1;
     view.lk.copy(me.rig.position).addScaledVector(pose.t, 4); view.lk.y += 1.0;
-  } else {                                                  // high above and a little behind, looking down along the road ahead
-    view.cp.copy(me.rig.position).addScaledVector(view.hd, -12); view.cp.y += 20;
-    view.lk.copy(me.rig.position).addScaledVector(view.hd, 7);
+  } else {                                                  // 20 m up and 40 m back, looking at you, with the road winding on ahead and the hills behind it
+    view.cp.copy(me.rig.position).addScaledVector(view.hd, -40); view.cp.y += 20;
+    view.lk.copy(me.rig.position);
   }
   if (gaze.yaw || gaze.pitch) {                             // dragging swings the camera round you rather than turning a head
     view.off.copy(view.cp).sub(me.rig.position).applyAxisAngle(UP_AXIS, gaze.yaw * 1.5);
