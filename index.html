@@ -576,11 +576,13 @@ let real = null;
 if (COURSE !== 'valley') {
   $('loadmsg').textContent = 'Building ' + REAL_COURSES[COURSE] + '…';
   const addScript = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('missing ' + src)); document.head.append(s); });
-  const DATA = 4;          // bump when the course files change, so browsers don't reuse an old copy
+  const DATA = 5;          // bump when the course files change, so browsers don't reuse an old copy
   await addScript(`assets/${COURSE}.js?v=${DATA}`);
   await addScript(`assets/${COURSE}_osm.js?v=${DATA}`).catch(() => {});          // buildings, woods and hedges are optional
   real = window.RIDE_COURSES[COURSE];
   real.osm = real.osm || { buildings: [], trees: [], lines: [], woods: '', credit: '' };
+  const sn = real.osm.snap;           // the ride laid onto the mapped roads (build_scenery.py): only the line moves, the recorded heights stay
+  if (sn && sn.length === real.road.length * 2) real.road.forEach((p, i) => { p[0] += sn[2 * i]; p[2] += sn[2 * i + 1]; });
   const wb = Uint8Array.from(atob(real.osm.woods), c => c.charCodeAt(0));
   real.wood = (x, z) => {                 // is this spot mapped as woodland?
     const g = real.cells, ix = Math.round((x + real.size / 2) / (real.size / g)), iz = Math.round((z + real.size / 2) / (real.size / g));
