@@ -1,6 +1,6 @@
 """Dresses a course built by build_course.py with the land as it is today: rewrites assets/<id>_osm.js.
 
-  python3 tools/build_scenery.py patios --flora andean
+  python3 tools/build_scenery.py patios --flora andean --low-past 1200
 
 What it adds (all open data):
   cover      ESA WorldCover 10 m 2021 land cover class at every terrain point: trees, shrubs, grass, crops, built-up, bare,
@@ -31,6 +31,7 @@ ap.add_argument('--no-streets', action='store_true')
 ap.add_argument('--no-snap', action='store_true', help='keep the ride on the GPS track instead of the mapped roads')
 ap.add_argument('--drive', default='right', help="which side of the road traffic keeps to: 'right' or 'left'")
 ap.add_argument('--town', default='brick', help="walls: 'brick' (red brick, as in Bogotá) or 'stone'")
+ap.add_argument('--low-past', type=float, default=None, metavar='METRES', help='past this far along the road (beyond the city), no building is over two storeys')
 ap.add_argument('--overture', default='2026-11-18.0', help='Overture Maps release')
 ap.add_argument('--cache', default='tools/.cache')
 a = ap.parse_args()
@@ -205,13 +206,27 @@ if not a.no_buildings:
     # distance to the road, on a coarse hash
     from collections import defaultdict
     H = defaultdict(list)
-    for x, z in road: H[(int(x // 50), int(z // 50))].append((x, z))
-    def road_d(x, z):
-        best = 1e9
+    for k, (x, z) in enumerate(road): H[(int(x // 50), int(z // 50))].append(k)
+    def nearest(x, z):                                          # (distance to the road, index of its nearest point)
+        best, bk = 1e18, -1
         for i in range(int(x // 50) - 1, int(x // 50) + 2):
             for j in range(int(z // 50) - 1, int(z // 50) + 2):
-                for px, pz in H.get((i, j), ()): best = min(best, (px - x) ** 2 + (pz - z) ** 2)
-        return math.sqrt(best)
+                for k in H.get((i, j), ()):
+                    dd = (road[k, 0] - x) ** 2 + (road[k, 1] - z) ** 2
+                    if dd < best: best, bk = dd, k
+        if bk < 0: bk = int(np.argmin(np.hypot(road[:, 0] - x, road[:, 1] - z)))     # far from the road: look at all of it
+        return math.sqrt(best), bk
+    road_d = lambda x, z: nearest(x, z)[0]
+    road_s = np.r_[0, np.cumsum(np.hypot(*np.diff(road, axis=0).T))]   # metres along the road
+    if a.low_past is not None:
+        # out of the city = past that point of the road AND up on the hill, not down on the plain the city stands on.
+        # The ground there is the lowest Copernicus point within 30 m (the DEM is a surface model, so a block's own roof would read as ground).
+        cdem = np.frombuffer(base64.b64decode(course['dem']), '<u2').reshape(CELLS + 1, CELLS + 1) * ((course['demMax'] - course['demMin']) / 65535) + course['demMin']
+        def ground(x, z):
+            ix, iz = int(round((x + SIZE / 2) / (SIZE / CELLS))), int(round((z + SIZE / 2) / (SIZE / CELLS)))
+            return cdem[max(0, iz - 3): iz + 4, max(0, ix - 3): ix + 4].min()
+        k0 = int(np.searchsorted(road_s, a.low_past)); hill = ground(*road[k0]) - 10
+        out_of_town = lambda x, z: road_s[nearest(x, z)[1]] > a.low_past and ground(x, z) > hill
     from shapely.geometry import Polygon
     shapes = []
     for b in tb:
@@ -239,6 +254,7 @@ if not a.no_buildings:
             if n < 120: fl = 1 + rnd * 0.8 if area < 60 else 1.5 + rnd                                        # in the country: sheds, farmhouses, a restaurant
             else: fl = 1 + rnd if area < 40 else 2 + rnd * 1.5 if area < 150 else 2.5 + rnd * 2 if area < 600 else 3 + rnd * 3
             h = fl * 2.9
+        if a.low_past is not None and out_of_town(cx, cz): h = min(h, 2 * 2.9)          # out of the city: two storeys at most
         roof = 1 if (b['roof_shape'] in ('gabled', 'hipped', 'pyramidal')) or (b['roof_shape'] is None and p.area < 150 and h < 9) else 0
         out.append((cx, cz, min(w, 127), min(d, 127), ang % math.pi, min(h, 120), roof))
     nb = len(out)

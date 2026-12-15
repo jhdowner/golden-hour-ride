@@ -576,7 +576,7 @@ let real = null;
 if (COURSE !== 'valley') {
   $('loadmsg').textContent = 'Building ' + REAL_COURSES[COURSE] + '…';
   const addScript = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('missing ' + src)); document.head.append(s); });
-  const DATA = 5;          // bump when the course files change, so browsers don't reuse an old copy
+  const DATA = 6;          // bump when the course files change, so browsers don't reuse an old copy
   await addScript(`assets/${COURSE}.js?v=${DATA}`);
   await addScript(`assets/${COURSE}_osm.js?v=${DATA}`).catch(() => {});          // buildings, woods and hedges are optional
   real = window.RIDE_COURSES[COURSE];
