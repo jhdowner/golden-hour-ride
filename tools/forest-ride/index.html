@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <title>Forest ride</title>
+    <link rel="icon" href="data:," />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600&display=swap" rel="stylesheet" />
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #9fb8cf; font: 13px/1.45 ui-monospace, Consolas, monospace; color: #e8eef2; }
+      canvas { display: block; width: 100%; height: 100%; }
+      #corner { position: fixed; top: 10px; left: 10px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; z-index: 3; }
+      /* the overlays share the performance panel's look (dark teal glass, dim labels, bright numbers) */
+      #hud, #help {
+        position: fixed; z-index: 3; padding: 10px 12px 9px; color: rgb(220 244 237 / 52%); font-size: 0.85rem; font-weight: 700;
+        letter-spacing: 0.06em; line-height: 1.6; white-space: pre; pointer-events: none;
+        background: linear-gradient(145deg, rgb(3 13 15 / 82%), rgb(4 9 12 / 68%)); border: 1px solid rgb(139 231 209 / 15%);
+        border-radius: 4px; box-shadow: 0 14px 40px rgb(0 0 0 / 26%); backdrop-filter: blur(14px);
+      }
+      #hud { top: 10px; right: 10px; box-sizing: border-box; } /* (min-width set from offsetWidth: src/hud.ts) */
+      #hud i, #help i { display: inline-block; width: 6.8em; color: #8ee6d0; font-style: normal; letter-spacing: 0.12em; }
+      #hud b, #help b { color: rgb(220 244 237 / 85%); font-variant-numeric: tabular-nums; }
+      /* ---- performance panel (src/perf-panel.js, after cape-physics) */
+      .perf {
+        width: min(250px, calc(100vw - 28px)); padding: 10px 12px 9px; color: #8ee6d0; text-align: left; font: inherit;
+        background: linear-gradient(145deg, rgb(3 13 15 / 82%), rgb(4 9 12 / 68%)); border: 1px solid rgb(139 231 209 / 15%);
+        border-radius: 4px; box-shadow: 0 14px 40px rgb(0 0 0 / 26%); backdrop-filter: blur(14px); cursor: copy; touch-action: manipulation;
+      }
+      .perf:hover { border-color: rgb(139 231 209 / 34%); }
+      .perf strong { display: block; font-size: 1.34rem; font-variant-numeric: tabular-nums; line-height: 1; letter-spacing: 0.025em; }
+      .perf strong b { font: inherit; }
+      .perf strong i { color: rgb(220 244 237 / 45%); font-size: 0.52rem; font-style: normal; letter-spacing: 0.13em; }
+      .perf > span, .perf small { display: block; margin-top: 5px; color: rgb(220 244 237 / 50%); font-size: 0.56rem; font-weight: 700; letter-spacing: 0.1em; }
+      .perf small b { color: rgb(220 244 237 / 78%); font-variant-numeric: tabular-nums; }
+      .perf svg { display: block; width: 100%; height: 32px; margin-top: 7px; overflow: visible; }
+      .perf svg line { stroke: rgb(220 244 237 / 9%); stroke-width: 1; }
+      .perf svg path { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+      .perf svg .low { stroke: #f6b66e; stroke-dasharray: 2.5 2.5; opacity: 0.82; }
+      .perf.has-drop { color: #f6b66e; border-color: rgb(246 182 110 / 28%); }
+      .perf.is-warming > strong, .perf.is-warming > small, .perf.is-warming > svg { opacity: 0.55; }
+      .perf .perf__hw { overflow-wrap: anywhere; }
+      .perf .perf__copy { margin-top: 7px; color: rgb(220 244 237 / 36%); font-size: 0.5rem; }
+      .perf[data-copy="copied"] .perf__copy { color: rgb(142 230 208 / 90%); }
+      .perf[data-copy="failed"] .perf__copy { color: #f6b66e; }
+      /* (lines never wrap and keep their height: a number changing width moved everything under it) */
+      .perf small:not(.perf__hw) { min-height: 1.45em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      /* desktop: bigger type (the user: "too small on desktop"); touch keeps the compact sizes */
+      body:not(.touch) .perf { width: 400px; padding: 12px 14px 11px; }
+      body:not(.touch) .perf strong { font-size: 2.1rem; }
+      body:not(.touch) .perf strong i { font-size: 0.8rem; }
+      body:not(.touch) .perf > span, body:not(.touch) .perf small { font-size: 0.82rem; }
+      body:not(.touch) .perf .perf__copy { font-size: 0.74rem; }
+      body:not(.touch) .perf svg { height: 40px; }
+      /* one key per action, two columns of key / action pairs (keys in a fixed-width column ran into their text) */
+      #help { bottom: 10px; left: 10px; display: grid; grid-template-columns: repeat(4, max-content); column-gap: 1em; white-space: nowrap; }
+      #help i { width: auto; }
+      #help i:nth-of-type(even) { margin-left: 1.6em; }
+      #start { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; }
+      #start div { padding: 12px 18px; background: rgba(8, 14, 20, 0.7); border-radius: 8px; font-size: 15px; }
+      body.captured #start { display: none; }
+      /* ---- loading screen */
+      .loading {
+        position: fixed; inset: 0; z-index: 100; display: grid; place-content: center; justify-items: center;
+        padding: 24px; box-sizing: border-box; overflow: auto; color: #dfe9dc;
+        background: radial-gradient(circle at 50% 42%, rgb(20 36 24) 0%, rgb(8 15 11) 40%, #030604 80%), #030604;
+        transition: opacity 900ms ease, visibility 900ms;
+      }
+      .loading::after { position: absolute; inset: 0; content: ""; pointer-events: none; background: radial-gradient(circle, transparent 5%, rgb(0 0 0 / 66%) 105%); }
+      .loading > * { position: relative; z-index: 1; }
+      /* emblem: a badge with the sun behind pine ridges; the front pine is drawn as its cluster mesh */
+      .logo { width: clamp(150px, 30vw, 196px); margin-bottom: 14px; overflow: visible; filter: drop-shadow(0 0 22px rgb(140 220 150 / 22%)); }
+      .logo .ring { transform-origin: 100px 100px; animation: spin 60s linear infinite; }
+      .logo .ring2 { transform-origin: 100px 100px; animation: spin 90s linear infinite reverse; }
+      .logo .sun { transform-origin: 100px 84px; animation: glow 4s ease-in-out infinite alternate; }
+      .logo .mesh { stroke-dasharray: 900; stroke-dashoffset: 900; animation: draw 3.2s 0.3s cubic-bezier(.6, 0, .3, 1) forwards, pulse 3s 3.5s ease-in-out infinite alternate; }
+      .logo .mote { animation: rise 6s linear infinite; opacity: 0; }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      @keyframes glow { from { opacity: 0.75; transform: scale(0.96); } to { opacity: 1; transform: scale(1.05); } }
+      @keyframes draw { to { stroke-dashoffset: 0; } }
+      @keyframes pulse { from { stroke-opacity: 0.55; } to { stroke-opacity: 1; } }
+      @keyframes rise { 0% { opacity: 0; transform: translateY(0); } 20% { opacity: 1; } 100% { opacity: 0; transform: translateY(-46px); } }
+      .loading h1 {
+        margin: 0 0 4px; font: 600 clamp(1.4rem, 4.4vw, 2.3rem) Cinzel, Georgia, serif; letter-spacing: 0.3em; text-indent: 0.3em;
+        background: linear-gradient(100deg, #9fd98a 0%, #f2e6b8 35%, #fff8dc 45%, #f2e6b8 55%, #9fd98a 100%) 0 0 / 250% 100%;
+        -webkit-background-clip: text; background-clip: text; color: transparent;
+        filter: drop-shadow(0 0 14px rgb(220 200 130 / 30%)); animation: shimmer 7s ease-in-out infinite;
+      }
+      @keyframes shimmer { 0%, 100% { background-position: 100% 0; } 50% { background-position: 0 0; } }
+      .loading__rule { display: flex; align-items: center; gap: 10px; width: min(300px, 70vw); margin-bottom: 10px; color: rgb(220 200 130 / 70%); font-size: 8px; }
+      .loading__rule::before, .loading__rule::after { flex: 1; height: 1px; content: ""; background: linear-gradient(90deg, transparent, rgb(220 200 130 / 55%)); }
+      .loading__rule::after { background: linear-gradient(270deg, transparent, rgb(220 200 130 / 55%)); }
+      @media (prefers-reduced-motion: reduce) { .logo *, .loading h1, .loading__track::after { animation: none !important; stroke-dashoffset: 0; } }
+      .loading p { margin: 0 0 18px; color: rgb(205 228 200 / 45%); font: 500 clamp(0.6rem, 1.2vw, 0.72rem) Cinzel, Georgia, serif; letter-spacing: 0.24em; }
+      .loading__track, .loading small, .loading__log { width: min(560px, 88vw); }
+      /* (the bar scales, not widens, and a light sweeps the track: both on the compositor, so they move while the main thread
+         is busy building shaders; a width transition froze with it, the user: "has to be butter smooth, no freezes") */
+      .loading__track { position: relative; height: 1px; background: rgb(190 225 180 / 10%); }
+      .loading__track i { display: block; width: 100%; height: 1px; background: #a6dc8e; box-shadow: 0 0 11px rgb(150 225 120 / 70%); transform: scaleX(0.02); transform-origin: 0 50%; transition: transform 450ms ease; will-change: transform; }
+      .loading__track::after { position: absolute; top: -1px; left: 0; width: 18%; height: 3px; content: ""; pointer-events: none; background: linear-gradient(90deg, transparent, rgb(225 255 205 / 55%), transparent); animation: loading-sweep 1.8s linear infinite; will-change: transform; }
+      @keyframes loading-sweep { from { transform: translateX(-100%); } to { transform: translateX(560%); } }
+      .has-error .loading__track::after, .is-ready .loading__track::after { animation: none; opacity: 0; }
+      .loading small {
+        display: grid; grid-template-columns: minmax(0, 1fr) 4.2rem; align-items: baseline; column-gap: 12px; margin-top: 12px;
+        color: rgb(215 232 210 / 42%); font: 600 0.56rem/1.4 ui-monospace, Consolas, monospace; letter-spacing: 0.18em; text-transform: uppercase;
+      }
+      .loading small [data-loading-status] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .loading small [data-loading-progress] { color: rgb(166 220 142 / 70%); font-variant-numeric: tabular-nums; text-align: right; }
+      .loading__log {
+        height: clamp(80px, 16vh, 140px); box-sizing: border-box; margin: 18px 0 0; padding: 10px 12px; overflow-y: auto; list-style: none;
+        border: 1px solid rgb(166 220 142 / 13%); background: rgb(2 8 4 / 58%); color: rgb(205 228 200 / 62%);
+        font: 500 0.56rem/1.4 ui-monospace, Consolas, monospace; scrollbar-color: rgb(166 220 142 / 30%) transparent;
+      }
+      .loading__log li { display: grid; grid-template-columns: 4rem minmax(0, 1fr); gap: 10px; }
+      .loading__log li + li { margin-top: 3px; }
+      .loading__log time { color: rgb(166 220 142 / 52%); font-variant-numeric: tabular-nums; text-align: right; }
+      .loading__log span { overflow-wrap: anywhere; }
+      .is-ready .loading { visibility: hidden; opacity: 0; pointer-events: none; }
+      .loading.has-error h1, .loading.has-error small { color: #f3b497; }
+      .loading__error { width: min(460px, 84vw); margin-top: 22px; padding: 14px 16px; border: 1px solid rgb(243 180 151 / 24%); background: rgb(15 8 8 / 72%); }
+      .loading__error[hidden] { display: none; }
+      .loading__error code { display: block; color: #f3b497; font: 0.7rem/1.45 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
+      .loading__error span { display: block; margin-top: 8px; color: rgb(220 233 228 / 68%); font-size: 0.68rem; }
+      /* (no WebGPU: the reduced WebGL mode's warning, src/webgl/) */
+      .loading.is-asking h1, .loading.is-asking small { color: #f2e6b8; }
+      .loading.is-asking .loading__error { border-color: rgb(242 230 184 / 28%); }
+      .loading.is-asking .loading__error code { color: #f2e6b8; }
+      .loading__error button { display: block; margin: 12px 0 0 auto; padding: 8px 16px; color: #fff3c8; font: 600 0.7rem ui-monospace, Consolas, monospace; letter-spacing: 0.12em; text-transform: uppercase; cursor: pointer; background: linear-gradient(rgb(110 96 40 / 70%), rgb(50 42 14 / 70%)); border: 1px solid rgb(242 230 184 / 55%); border-radius: 3px; touch-action: manipulation; }
+      .loading__error button[hidden] { display: none; }
+      /* the scene choice (src/scene.ts): two buttons, the forest's draining with the countdown */
+      .loading__choice { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; width: min(760px, 94vw); margin: 0 0 26px; }
+      .loading__choice[hidden] { display: none; }
+      .loading__choice button { position: relative; overflow: hidden; display: grid; grid-template-columns: clamp(96px, 15vw, 132px) 1fr; grid-template-rows: auto auto 1fr; column-gap: 14px; row-gap: 6px; align-items: center; padding: 12px 14px 14px 12px; text-align: left; color: #f2e6b8; font: 600 1.15rem Cinzel, Georgia, serif; letter-spacing: 0.14em; text-transform: uppercase; cursor: pointer; background: linear-gradient(rgb(40 70 46 / 70%), rgb(12 24 15 / 80%)); border: 1px solid rgb(242 230 184 / 45%); border-radius: 3px; touch-action: manipulation; }
+      .loading__choice button:hover, .loading__choice button:focus-visible { border-color: #f2e6b8; background: linear-gradient(rgb(60 96 64 / 80%), rgb(18 34 21 / 85%)); outline: none; }
+      .loading__choice button strong { color: #fff6d2; font: 700 clamp(1.6rem, 6vw, 2.4rem)/1.1 Cinzel, Georgia, serif; letter-spacing: 0.04em; text-transform: none; text-shadow: 0 0 18px rgb(242 230 184 / 35%); }
+      /* the scene's picture on the left (public/thumbs, from the harness's thumbtree view and thumblucy with --scene=lucy, against the sun): pick without reading */
+      .loading__choice button img { grid-row: 1 / 4; width: 100%; height: auto; aspect-ratio: 1; object-fit: cover; border: 1px solid rgb(242 230 184 / 35%); border-radius: 2px; box-shadow: 0 2px 10px rgb(0 0 0 / 45%); transition: transform 0.2s; }
+      .loading__choice button:hover img, .loading__choice button:focus-visible img { transform: scale(1.04); border-color: rgb(242 230 184 / 80%); }
+      @media (max-width: 460px) {
+        .loading__choice button { grid-template-columns: 1fr; grid-template-rows: auto; text-align: center; padding: 10px 10px 14px; }
+        .loading__choice button img { grid-row: auto; aspect-ratio: 16 / 9; object-position: 50% 10%; }
+        .loading__choice button[data-scene="lucy"] img { object-position: 50% 35%; }
+      }
+      .loading__choice button span { color: rgb(205 228 200 / 75%); font: 500 clamp(0.72rem, 2.6vw, 0.9rem)/1.35 ui-monospace, Consolas, monospace; letter-spacing: 0.02em; text-transform: none; }
+      .loading__choice button i { position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; background: #a6dc8e; animation: countdown var(--countdown, 5s) linear forwards; }
+      .loading__choice em { grid-column: 1 / -1; color: rgb(205 228 200 / 55%); font: 500 0.9rem ui-monospace, Consolas, monospace; font-style: normal; text-align: center; font-variant-numeric: tabular-nums; }
+      @keyframes countdown { to { width: 0; } }
+      body:not(.is-ready) #corner, body:not(.is-ready) #hud, body:not(.is-ready) #help, body:not(.is-ready) #start { visibility: hidden; }
+      /* ---- the waypoint to the plaza (src/waypoint.ts): placed by transform at the target, the marker centred on it */
+      #waypoint { position: fixed; left: 0; top: 0; z-index: 2; pointer-events: none; will-change: transform; transition: opacity 0.3s; color: #f2e6b8; }
+      #waypoint.hidden, body:not(.is-ready) #waypoint { display: none; }
+      .wp__mark { position: absolute; left: -19px; top: -19px; width: 38px; height: 38px; animation: wp-bob 1.6s ease-in-out infinite; }
+      .wp__mark i { position: absolute; inset: 9px; border: 2px solid currentColor; background: rgb(242 230 184 / 22%); transform: rotate(45deg); box-shadow: 0 0 10px rgb(242 230 184 / 60%), inset 0 0 6px rgb(242 230 184 / 50%); }
+      .wp__mark b { position: absolute; inset: 0; border: 2px solid currentColor; border-radius: 50%; animation: wp-ping 1.6s ease-out infinite; }
+      #waypoint span { position: absolute; left: -50px; width: 100px; top: 24px; text-align: center; font: 600 0.95rem/1 ui-monospace, Consolas, monospace; letter-spacing: 0.06em; text-shadow: 0 1px 3px rgb(0 0 0 / 90%); font-variant-numeric: tabular-nums; }
+      .wp__arrow { position: absolute; display: none; }
+      .wp__arrow::after { content: ''; position: absolute; left: 26px; top: -9px; border: 9px solid transparent; border-left: 14px solid currentColor; filter: drop-shadow(0 0 3px rgb(0 0 0 / 70%)); animation: wp-nudge 0.9s ease-in-out infinite; }
+      .wp--off .wp__arrow { display: block; }
+      .wp--off .wp__mark { animation: none; }
+      @keyframes wp-bob { 50% { transform: translateY(-6px); } }
+      @keyframes wp-ping { from { transform: scale(0.5); opacity: 0.9; } to { transform: scale(1.9); opacity: 0; } }
+      @keyframes wp-nudge { 50% { transform: translateX(5px); } }
+      /* ---- the compass strip (src/compass.ts): a tape of headings under a centre mark, the waypoint on it */
+      #compass {
+        position: fixed; top: max(10px, env(safe-area-inset-top)); left: 50%; width: min(520px, 44vw); height: 40px; margin-left: calc(min(520px, 44vw) / -2);
+        z-index: 2; overflow: hidden; pointer-events: none; color: rgb(220 244 237 / 85%); font: 600 0.8rem/1 ui-monospace, Consolas, monospace;
+        background: linear-gradient(90deg, transparent, rgb(8 14 20 / 55%) 18%, rgb(8 14 20 / 55%) 82%, transparent);
+        -webkit-mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent); mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent);
+      }
+      #compass.hidden, #compass.cp--fly, body:not(.is-ready) #compass { display: none; }
+      .cp__tape { position: absolute; left: 0; top: 0; height: 100%; will-change: transform; }
+      .cp__tape i, .cp__tape b { position: absolute; bottom: 4px; transform: translateX(-50%); }
+      .cp__tape i { width: 1px; height: 7px; background: currentColor; opacity: 0.55; }
+      .cp__tape b { bottom: 14px; font-weight: 600; font-size: 0.75rem; opacity: 0.8; }
+      .cp__tape b.cp__major { font-size: 1.05rem; font-weight: 700; opacity: 1; }
+      .cp__mid { position: absolute; left: 50%; top: 0; margin-left: -5px; border: 5px solid transparent; border-top: 6px solid #8ee6d0; }
+      .cp__wp { position: absolute; left: 0; top: 3px; color: #f2e6b8; transition: opacity 0.3s; will-change: transform; }
+      .cp__wp em { position: absolute; left: -6px; top: 2px; width: 10px; height: 10px; border: 2px solid currentColor; background: rgb(242 230 184 / 30%); transform: rotate(45deg); box-shadow: 0 0 8px rgb(242 230 184 / 70%); animation: wp-ping-soft 1.6s ease-in-out infinite; }
+      .cp__wp span { position: absolute; left: -30px; width: 60px; top: 21px; text-align: center; font-size: 0.66rem; text-shadow: 0 1px 2px rgb(0 0 0 / 90%); font-variant-numeric: tabular-nums; }
+      .cp__wp--left em, .cp__wp--right em { transform: none; width: 0; height: 0; border: 7px solid transparent; background: none; box-shadow: none; top: 0; }
+      .cp__wp--left em { left: -12px; border-right: 10px solid currentColor; }
+      .cp__wp--right em { left: -2px; border-left: 10px solid currentColor; }
+      @keyframes wp-ping-soft { 50% { box-shadow: 0 0 14px rgb(242 230 184 / 100%); } }
+      /* ---- settings menu (src/menu.ts; layout after gd-clone's pause menu) */
+      #menu { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 12px; box-sizing: border-box; overflow: auto; background: rgb(2 6 4 / 55%); backdrop-filter: blur(3px); }
+      .menu-box {
+        position: relative; display: flex; flex-direction: column; width: min(720px, 100%); max-height: calc(100dvh - 24px); overflow: hidden; box-sizing: border-box; padding: 18px 28px 18px;
+        color: rgb(220 244 237 / 80%); font-size: 12px; animation: menu-in 0.25s ease;
+        background: radial-gradient(ellipse 60% 140px at 50% 0, rgb(120 160 80 / 22%), transparent), linear-gradient(rgb(8 18 13 / 96%), rgb(3 8 6 / 96%));
+        border: 1px solid rgb(242 230 184 / 22%); border-radius: 4px; box-shadow: 0 20px 60px rgb(0 0 0 / 70%);
+      }
+      .menu-box::before { position: absolute; inset: 5px; content: ""; pointer-events: none; border: 1px solid rgb(242 230 184 / 10%); border-radius: 2px; }
+      @keyframes menu-in { from { opacity: 0; } }
+      .menu-box h2 {
+        margin: 0; text-align: center; font: 600 clamp(1.3rem, 4vw, 1.9rem) Cinzel, Georgia, serif; letter-spacing: 0.3em; text-indent: 0.3em;
+        background: linear-gradient(100deg, #9fd98a, #f2e6b8 45%, #fff8dc 50%, #f2e6b8 55%, #9fd98a); -webkit-background-clip: text; background-clip: text; color: transparent;
+      }
+      .menu-rule { display: flex; align-items: center; gap: 10px; width: min(320px, 70%); margin: 4px auto 10px; color: rgb(220 200 130 / 70%); font-size: 8px; }
+      .menu-rule::before, .menu-rule::after { flex: 1; height: 1px; content: ""; background: linear-gradient(90deg, transparent, rgb(220 200 130 / 55%)); }
+      .menu-rule::after { background: linear-gradient(270deg, transparent, rgb(220 200 130 / 55%)); }
+      /* (only the columns scroll: the box scrolling whole took the title out of view, and its inner frame line and the
+         buttons slid over the content; the user) */
+      .menu-cols { display: grid; grid-template-columns: 1fr 1fr; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+        scrollbar-width: thin; scrollbar-color: rgb(242 230 184 / 30%) transparent; }
+      .menu-box h2, .menu-rule, .menu-actions { flex: none; }
+      .menu-cols section { min-width: 0; padding: 0 20px; }
+      .menu-cols section + section { border-left: 1px solid; border-image: linear-gradient(transparent, rgb(242 230 184 / 30%), transparent) 1; }
+      .menu-box h3 { margin: 12px 0 6px; color: #8ee6d0; font-size: 0.62rem; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; }
+      .menu-box .opt { display: flex; align-items: center; gap: 9px; padding: 4px 0; cursor: pointer; }
+      .menu-box .opt input { width: 15px; height: 15px; margin: 0; accent-color: #c9b878; cursor: pointer; }
+      .menu-box .opt span { flex: 1; }
+      .menu-box kbd { min-width: 1.4em; padding: 0 4px; color: rgb(242 230 184 / 70%); font: 600 0.62rem ui-monospace, Consolas, monospace; text-align: center; border: 1px solid rgb(242 230 184 / 25%); border-radius: 2px; }
+      .seg { display: inline-flex; flex-wrap: wrap; border: 1px solid rgb(242 230 184 / 30%); border-radius: 3px; overflow: hidden; }
+      .seg button { padding: 5px 10px; color: rgb(220 244 237 / 60%); font: inherit; text-transform: capitalize; background: rgb(0 0 0 / 30%); border: none; border-left: 1px solid rgb(242 230 184 / 15%); cursor: pointer; }
+      .seg button:first-child { border-left: none; }
+      [data-seg="debug"] button { padding: 5px 7px; }
+      .seg button:hover { color: #e8eef2; }
+      .seg button.active { color: #fff3c8; background: linear-gradient(rgb(110 96 40 / 70%), rgb(50 42 14 / 70%)); box-shadow: inset 0 0 0 1px rgb(242 230 184 / 55%); }
+      .menu-btn { display: block; width: 100%; margin: 6px 0; padding: 9px 14px; color: #e8eef2; font: 600 0.8rem Cinzel, Georgia, serif; letter-spacing: 0.08em; text-align: left; cursor: pointer;
+        background: linear-gradient(rgb(30 44 36), rgb(14 22 18)); border: 1px solid rgb(0 0 0 / 60%); border-radius: 3px; box-shadow: inset 0 0 0 1px rgb(142 230 208 / 22%); }
+      .menu-btn:hover { filter: brightness(1.3); }
+      .menu-btn small { display: block; margin-top: 2px; color: rgb(220 244 237 / 45%); font: 0.62rem ui-monospace, Consolas, monospace; letter-spacing: 0; }
+      .menu-btn.primary { color: #fff3c8; text-align: center; background: linear-gradient(rgb(96 84 34), rgb(44 36 12)); box-shadow: inset 0 0 0 1px rgb(242 230 184 / 55%), 0 0 14px rgb(220 200 130 / 18%); }
+      .menu-box dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0; }
+      .menu-box dt { color: rgb(242 230 184 / 75%); font-weight: 700; }
+      .menu-box dd { margin: 0; color: rgb(220 244 237 / 60%); }
+      .menu-actions { display: grid; grid-template-columns: 1fr 2fr; gap: 10px; margin-top: 14px; }
+      .menu-actions .menu-btn { margin: 0; text-align: center; }
+      .menu-btn[data-a="profile"] { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; } /* (a long press starts it too, see menu.ts) */
+      @media (max-width: 600px) {
+        .menu-cols { grid-template-columns: 1fr; }
+        .menu-cols section { padding: 0 4px; }
+        .menu-cols section + section { border-left: none; border-top: 1px solid rgb(242 230 184 / 20%); margin-top: 10px; }
+        .menu-box { padding: 14px 16px; }
+      }
+      body.menu-open #start { display: none; }
+      body.touch .menu-box kbd { display: none; }
+      .touch-btn.touch-menu { position: fixed; right: calc(max(14px, env(safe-area-inset-right)) + 52px); top: max(10px, env(safe-area-inset-top)); width: 42px; height: 42px; font-size: 20px; }
+      .touch-btn.touch-music { position: fixed; right: calc(max(14px, env(safe-area-inset-right)) + 104px); top: max(10px, env(safe-area-inset-top)); width: 42px; height: 42px; font-size: 20px; }
+      .touch-btn.touch-music.muted { opacity: 0.45; text-decoration: line-through; }
+      body:not(.is-ready) .touch-menu, body:not(.is-ready) .touch-music { visibility: hidden; }
+      .hidden { display: none !important; }
+      /* ---- touch controls (src/touch.js) */
+      #help-touch { display: none; }
+      body.touch #help, body.touch #start { display: none; }
+      body.touch #help-touch { display: block; position: fixed; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%); padding: 6px 10px; background: rgba(8, 14, 20, 0.62); border-radius: 6px; font-size: 11px; white-space: nowrap; pointer-events: none; transition: opacity 1.5s; }
+      body.touch #help-touch.faded { opacity: 0; }
+      body.touch #corner { top: max(6px, env(safe-area-inset-top)); left: max(6px, env(safe-area-inset-left)); }
+      body.touch #hud { display: none; } /* (the panel has the key numbers; its report has the rest) */
+      body.touch .perf { width: min(210px, calc(100vw - 80px)); padding: 7px 9px; }
+      body.touch { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+      .touch-stick { position: fixed; width: 112px; height: 112px; margin: -56px 0 0 -56px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.35); background: rgba(8, 14, 20, 0.25); pointer-events: none; opacity: 0; transition: opacity 120ms; }
+      .touch-stick.on { opacity: 1; }
+      .touch-knob { position: absolute; left: 31px; top: 31px; width: 46px; height: 46px; border-radius: 50%; background: rgba(255, 255, 255, 0.45); }
+      .touch-pad { position: fixed; right: max(14px, env(safe-area-inset-right)); bottom: max(18px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 12px; }
+      .touch-btn { width: 54px; height: 54px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.4); background: rgba(8, 14, 20, 0.45); color: #e8eef2; font: 600 17px/1 ui-monospace, Consolas, monospace; touch-action: none; padding: 0; }
+      .touch-btn.on { background: rgba(166, 220, 142, 0.55); }
+      .touch-fs { position: fixed; right: max(14px, env(safe-area-inset-right)); top: max(10px, env(safe-area-inset-top)); width: 42px; height: 42px; font-size: 18px; }
+      body:not(.is-ready) .touch-pad, body:not(.is-ready) .touch-fs, body:not(.is-ready) #help-touch { visibility: hidden; }
+      body.harness:not(.show-help) #help, body.harness #start { display: none; }
+      body.harness .loading { transition: none; }
+      /* the GPU profile's progress (src/profile-banner.ts): top centre; on touch screens mid-screen, clear of the panel and the buttons */
+      #profile-banner { position: fixed; left: 50%; top: 14px; transform: translateX(-50%); z-index: 15; width: min(440px, calc(100vw - 32px)); box-sizing: border-box; padding: 12px 16px; background: rgb(8 14 20 / 84%); border: 1px solid rgb(255 255 255 / 18%); border-radius: 8px; color: #e8eef2; font: 13px/1.45 ui-sans-serif, system-ui, sans-serif; }
+      body.touch #profile-banner { top: 50%; transform: translate(-50%, -50%); }
+      #profile-banner .pb-title { font: 600 0.85rem Cinzel, Georgia, serif; letter-spacing: 0.08em; text-transform: uppercase; }
+      #profile-banner .pb-step { margin-top: 4px; opacity: 0.85; }
+      #profile-banner .pb-bar { margin-top: 9px; height: 6px; border-radius: 3px; background: rgb(255 255 255 / 15%); overflow: hidden; }
+      #profile-banner .pb-bar i { display: block; height: 100%; width: 0; background: #a6dc8e; transition: width 0.4s; }
+      #profile-banner .pb-actions { display: flex; gap: 8px; margin-top: 11px; }
+      #profile-banner .pb-actions .menu-btn { margin: 0; text-align: center; }
+      /* ---- the ride (src/ride.ts) */
+      #ride { position: fixed; left: 24px; bottom: 18px; z-index: 5; display: flex; flex-wrap: wrap; gap: 4px 28px; max-width: 460px; color: #fff; font-family: Inter, Helvetica, Arial, sans-serif; text-shadow: 0 1px 6px #000a; pointer-events: none; }
+      #ride b { display: block; font-size: 32px; font-weight: 300; font-variant-numeric: tabular-nums; }
+      #ride nav { flex-basis: 100%; display: flex; gap: 14px; font-size: 13px; pointer-events: auto; }
+      #ride nav a { color: #fff; opacity: 0.75; }
+      #ride i { font-size: 11px; font-style: normal; opacity: 0.85; }
+      #ride p { flex-basis: 100%; margin: 4px 0 0; font-size: 11px; opacity: 0.75; }
+      #credit { position: fixed; right: 16px; bottom: 12px; z-index: 5; max-width: 420px; color: #fffc; font: 9px/1.35 Inter, Helvetica, Arial, sans-serif; text-align: right; text-shadow: 0 1px 4px #000; }
+      #credit a { color: inherit; }
+    </style>
+  </head>
+  <body>
+    <section class="loading" data-loading role="status" aria-live="polite">
+      <svg class="logo" viewBox="0 0 200 200" aria-hidden="true">
+        <defs>
+          <radialGradient id="lg-sky" cx="50%" cy="40%" r="60%"><stop offset="0" stop-color="#2c4a34" /><stop offset="1" stop-color="#08120c" /></radialGradient>
+          <radialGradient id="lg-sun"><stop offset="0" stop-color="#fff6d8" /><stop offset="0.35" stop-color="#ffd98a" stop-opacity="0.9" /><stop offset="1" stop-color="#ffb35c" stop-opacity="0" /></radialGradient>
+          <linearGradient id="lg-ring" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f2e6b8" /><stop offset="0.5" stop-color="#7cc48a" stop-opacity="0.35" /><stop offset="1" stop-color="#f2e6b8" /></linearGradient>
+          <linearGradient id="lg-pine" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3d7a4a" /><stop offset="1" stop-color="#0f2416" /></linearGradient>
+          <clipPath id="lg-clip"><circle cx="100" cy="100" r="80" /></clipPath>
+        </defs>
+        <circle class="ring" cx="100" cy="100" r="92" fill="none" stroke="url(#lg-ring)" stroke-width="1.2" stroke-dasharray="2 5" />
+        <circle class="ring2" cx="100" cy="100" r="86" fill="none" stroke="url(#lg-ring)" stroke-width="0.8" stroke-dasharray="40 8 4 8" opacity="0.7" />
+        <g clip-path="url(#lg-clip)">
+          <circle cx="100" cy="100" r="80" fill="url(#lg-sky)" />
+          <circle class="sun" cx="100" cy="84" r="44" fill="url(#lg-sun)" />
+          <circle cx="100" cy="84" r="11" fill="#fff4cf" />
+          <path fill="#2a4f34" d="M20 150 L34 112 L44 132 L56 98 L70 130 L80 116 L92 140 L108 140 L120 112 L132 130 L146 96 L158 128 L168 110 L182 150 Z" />
+          <path fill="#1a3824" d="M20 165 L40 124 L52 146 L64 118 L76 150 L124 150 L136 120 L148 146 L160 126 L180 165 Z" />
+          <path fill="url(#lg-pine)" d="M100 40 L114 70 L108 70 L124 102 L116 102 L134 138 L104 138 L104 152 L96 152 L96 138 L66 138 L84 102 L76 102 L92 70 L86 70 Z" />
+          <path class="mesh" fill="none" stroke="#b8f0c0" stroke-width="0.9" stroke-linejoin="round" d="M100 40 L114 70 L86 70 Z M100 40 L100 70 M93 55 L107 55 L100 70 L93 55 M92 70 L108 70 L124 102 L76 102 Z M92 70 L100 102 L108 70 M84 86 L116 86 M84 86 L100 102 L116 86 M84 102 L116 102 L134 138 L66 138 Z M84 102 L88 138 L100 102 L112 138 L116 102 M75 120 L125 120 M88 138 L100 120 L112 138 M75 120 L88 138 M125 120 L112 138" />
+          <path fill="#07100a" d="M20 200 L20 150 Q100 132 180 150 L180 200 Z" />
+          <circle class="mote" cx="70" cy="140" r="1.2" fill="#e8ffb0" />
+          <circle class="mote" style="animation-delay: -1.5s" cx="130" cy="146" r="1" fill="#e8ffb0" />
+          <circle class="mote" style="animation-delay: -3.0s" cx="56" cy="150" r="0.9" fill="#e8ffb0" />
+          <circle class="mote" style="animation-delay: -4.5s" cx="146" cy="140" r="1.3" fill="#e8ffb0" />
+        </g>
+        <circle cx="100" cy="100" r="80" fill="none" stroke="#f2e6b8" stroke-opacity="0.55" stroke-width="1.5" />
+        <path d="M100 4 L104 12 L100 20 L96 12 Z M100 180 L104 188 L100 196 L96 188 Z" fill="#f2e6b8" opacity="0.8" />
+      </svg>
+      <h1>FOREST RIDE</h1>
+      <div class="loading__rule" aria-hidden="true">◆</div>
+      <p>a look trial on the real climb</p>
+      <div class="loading__track"><i data-loading-bar></i></div>
+      <small><span data-loading-status>Waking the GPU</span><span data-loading-progress>0%</span></small>
+      <ol class="loading__log" data-loading-log aria-label="Startup log"></ol>
+      <div class="loading__error" data-loading-error hidden>
+        <code data-loading-error-detail></code>
+        <span data-loading-error-hint>This demo needs WebGPU: a recent Chrome or Edge on desktop works best.</span>
+        <button type="button" data-loading-continue hidden>Continue</button>
+      </div>
+    </section>
+    <div id="credit">Forest: <a href="https://github.com/VictorZakharov/threejs-nanites">Nanite Forest</a> by Victor Zakharov (MIT), trees by ez-tree (MIT). Heights: Copernicus DEM GLO-30 © DLR/Airbus, provided under COPERNICUS by the EU and ESA. Land cover: ESA WorldCover 2021 (CC BY 4.0). Road, streets and buildings: rider's own GPX and Overture Maps (ODbL), incl. © OpenStreetMap contributors. Asphalt: Poly Haven (CC0).</div>
+    <div id="corner"></div>
+    <div id="hud"></div>
+    <div id="help"><i>↑ ↓</i><span>speed</span><i>Space</i><span>pause</span><i>B</i><span>back to the start</span><i>Mouse</i><span>look</span><i>Q</i><span>auto quality</span><i>Esc</i><span>settings</span><i>C</i><span>copy report</span><i>H</i><span>hide this help</span></div>
+    <div id="start"><div>Click to look round · Esc for settings</div></div>
+    <div id="help-touch">left thumb: move · right thumb: look · ▲ jump (twice: fly) ▼ down · 5× zoom</div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
