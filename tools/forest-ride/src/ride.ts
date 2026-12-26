@@ -38,7 +38,7 @@ export function startRide(controls: FlyControls, harness: boolean, world: World)
   hud.id = 'ride';
   const links = Object.entries(COURSES).map(([id, name]) => (id === course.id ? `<strong>${name}</strong>` : `<a href="?course=${id}">${name}</a>`)).join('');
   hud.innerHTML = `<nav>${links}</nav><div><b data-v></b><i>km/h</i></div><div><b data-g></b><i>gradient</i></div><div><b data-d></b><i data-of></i></div><div><b data-h></b><i>m above the sea</i></div>`
-    + '<p><span data-wait></span>↑ ↓ speed · ← → jump 1 km · Space pause · click, then move the mouse to look round · B back to the start</p>';
+    + '<p><span data-wait></span>↑ ↓ speed · ← → jump 1 km · Space pause · click, then move the mouse to look round · B back to the start · C copy the speed report</p>';
   document.body.appendChild(hud);
   const out = (k: string): HTMLElement => hud.querySelector<HTMLElement>(`[data-${k}]`)!;
   const jump = (d: number): void => {
